@@ -2,12 +2,14 @@ name: Update zwave-js
 
 # Follows releases of https://github.com/zwave-js/zwave-js: when a newer release exists within the major version
 # already in package.json, bump zwave-js and @zwave-js/core (they ship in lockstep), refresh package-lock.json,
-# verify lint, typecheck and tests, then open a pull request and merge it.
+# verify lint, typecheck and tests, then open a pull request, merge it and start the release.
 # A new major version is left for a human (a warning is logged).
 #
-# Needs the secret ZWAVE_JS_UPDATE_TOKEN: a fine-grained personal access token for this repository with
-# Contents and Pull requests set to read/write. GITHUB_TOKEN cannot be used: it is not allowed to open pull
-# requests here, and pushes made with it do not trigger CI, so the merge would never be versioned or published.
+# Uses the built-in GITHUB_TOKEN, which needs two things:
+# - Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests" turned on.
+# - A manual dispatch of ci.yml after the merge. Events caused by GITHUB_TOKEN (the pull request, the push to main)
+#   do not start other workflows, except workflow_dispatch, so without that last step the merge would never be
+#   versioned, tagged or published.
 on:
   schedule:
     - cron: "17 * * * *" # hourly; a run with nothing new exits in seconds
@@ -17,36 +19,25 @@ concurrency:
   group: zwave-js-update
   cancel-in-progress: false
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   update:
     name: Bump zwave-js
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: write # push the bump branch, merge the pull request
+      pull-requests: write # open and merge it
+      actions: write # dispatch ci.yml so the merge is released
     env:
-      GH_TOKEN: ${{ secrets.ZWAVE_JS_UPDATE_TOKEN }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
-      # Skip quietly (instead of failing every hour) until the secret exists.
-      - name: Check token
-        id: token
-        run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo "::warning::Secret ZWAVE_JS_UPDATE_TOKEN is not set; skipping (see the comment at the top of this workflow)."
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          fi
-
       - uses: actions/checkout@v7
-        if: steps.token.outputs.ready == 'true'
-        with:
-          token: ${{ secrets.ZWAVE_JS_UPDATE_TOKEN }}
 
       - name: Compare versions
         id: version
-        if: steps.token.outputs.ready == 'true'
         run: |
           latest=$(gh api repos/zwave-js/zwave-js/releases/latest --jq .tag_name)
           latest=${latest#v}
@@ -102,3 +93,6 @@ jobs:
           url=$(gh pr create --base main --head "$branch" --title "$title" \
             --body "Bumps \`zwave-js\` and \`@zwave-js/core\` to $LATEST (https://github.com/zwave-js/zwave-js/releases/tag/v$LATEST). Lint, typecheck and tests passed in the update workflow.")
           gh pr merge "$url" --merge --delete-branch
+
+          # The merge push does not start CI on its own (see the top of this file), so run the release path here.
+          gh workflow run ci.yml --ref main
