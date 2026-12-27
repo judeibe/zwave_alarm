@@ -19,7 +19,7 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "@zwave-js/core": "^15.28.0",
+    "@zwave-js/core": "^15.34.1",
     "@zwave-js/server": "^3.10.1",
     "better-sqlite3": "^13.0.3",
     "express": "^5.2.1",
@@ -27,7 +27,7 @@
     "express-session": "^1.19.0",
     "ws": "^8.23.2",
     "zod": "^4.6.6",
-    "zwave-js": "^15.28.0"
+    "zwave-js": "^15.34.1"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
