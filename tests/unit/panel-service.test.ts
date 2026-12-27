@@ -62,6 +62,29 @@ describe('PanelService', () => {
     expect(events[0]).toMatchObject({ type: 'armed', source: 'user', sourceUserId: userId });
   });
 
+  it.each(['armed_home', 'armed_away'] as const)(
+    'arm(%s) with a 0 s exit delay skips the arming state and arms at once',
+    async (mode) => {
+      const db = createDatabase(':memory:');
+      const eventRepo = new EventRepository(db);
+      const service = new PanelService(new AlarmPanelRepository(db), eventRepo, { exitDelayMs: 0, entryDelayMs: ENTRY_DELAY_MS });
+      const userId = new UserRepository(db).create({ name: 'Alice', role: 'administrator', code: '1234' }).id;
+      const modes: string[] = [];
+      service.on('panel_changed', (panel) => modes.push(panel.mode));
+
+      const panel = await service.arm(mode, { source: 'native', sourceUserId: userId });
+
+      expect(panel).toMatchObject({ mode, armedMode: mode, pendingDelayEndsAt: null });
+      expect(modes).toEqual([mode]); // exactly one change, never through 'arming'
+      expect(eventRepo.list()).toHaveLength(1);
+      expect(eventRepo.list()[0]).toMatchObject({ type: 'armed', source: 'user', sourceUserId: userId });
+
+      await vi.advanceTimersByTimeAsync(5_000); // no leftover timer re-commits or double-records
+      expect(modes).toEqual([mode]);
+      expect(eventRepo.list()).toHaveLength(1);
+    },
+  );
+
   it('disarm() during the exit delay cancels arming and returns to disarmed without an alarm_cleared event', async () => {
     const { service, eventRepo, userId } = buildService();
 

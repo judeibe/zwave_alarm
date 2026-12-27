@@ -30,14 +30,14 @@ const entryControl = (eventType: number, eventData?: string) => ({
   args: { eventType, eventData },
 });
 
-function build(options: { requireCodeToArm?: boolean } = {}) {
+function build(options: { requireCodeToArm?: boolean; exitDelayMs?: number } = {}) {
   const setting = { requireCodeToArm: options.requireCodeToArm ?? false };
   const db = createDatabase(':memory:');
   const eventRepo = new EventRepository(db);
   const zoneRepo = new ZoneRepository(db);
   const userRepo = new UserRepository(db);
   const panelService = new PanelService(new AlarmPanelRepository(db), eventRepo, {
-    exitDelayMs: DELAY_MS,
+    exitDelayMs: options.exitDelayMs ?? DELAY_MS,
     entryDelayMs: DELAY_MS,
   });
   const lockoutService = new LockoutService(userRepo, new LockoutPolicyRepository(db), eventRepo, panelService);
@@ -68,6 +68,33 @@ async function armPanel(panelService: PanelService, mode: 'armed_away' | 'armed_
 describe('KeypadController', () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  describe('arming with no exit delay', () => {
+    const EXIT_DELAY_INDICATOR = 18;
+    const ARMED_HOME_INDICATOR = 10;
+    const indicatorsWritten = (writes: Array<{ writes: unknown[] }>) =>
+      writes.flatMap((entry) => entry.writes as Array<{ property: number }>).map((write) => write.property);
+
+    it('shows the armed mode and never an exit-delay indication', async () => {
+      const { panelService, keypads, userRepo, writes } = build({ exitDelayMs: 0 });
+      userRepo.create({ name: 'Ada', role: 'administrator', code: '1234' });
+
+      keypads.receive(NODE, entryControl(6)); // Arm Home
+      await vi.waitFor(() => expect(panelService.getState().mode).toBe('armed_home'));
+      await vi.waitFor(() => expect(indicatorsWritten(writes)).toContain(ARMED_HOME_INDICATOR));
+
+      expect(indicatorsWritten(writes)).not.toContain(EXIT_DELAY_INDICATOR);
+    });
+
+    it('still shows the exit delay when one is configured', async () => {
+      const { panelService, keypads, writes } = build();
+
+      keypads.receive(NODE, entryControl(6));
+      await vi.waitFor(() => expect(panelService.getState().mode).toBe('armed_home'));
+
+      expect(indicatorsWritten(writes)).toContain(EXIT_DELAY_INDICATOR);
+    });
   });
 
   describe('disarming', () => {
