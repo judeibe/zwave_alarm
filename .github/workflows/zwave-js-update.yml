@@ -28,19 +28,25 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.ZWAVE_JS_UPDATE_TOKEN }}
     steps:
-      - name: Require token
+      # Skip quietly (instead of failing every hour) until the secret exists.
+      - name: Check token
+        id: token
         run: |
           if [ -z "$GH_TOKEN" ]; then
-            echo "::error::Secret ZWAVE_JS_UPDATE_TOKEN is not set (see the comment at the top of this workflow)."
-            exit 1
+            echo "::warning::Secret ZWAVE_JS_UPDATE_TOKEN is not set; skipping (see the comment at the top of this workflow)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
 
       - uses: actions/checkout@v7
+        if: steps.token.outputs.ready == 'true'
         with:
           token: ${{ secrets.ZWAVE_JS_UPDATE_TOKEN }}
 
       - name: Compare versions
         id: version
+        if: steps.token.outputs.ready == 'true'
         run: |
           latest=$(gh api repos/zwave-js/zwave-js/releases/latest --jq .tag_name)
           latest=${latest#v}
