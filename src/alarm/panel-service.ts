@@ -210,7 +210,7 @@ export class PanelService extends EventEmitter {
     };
   }
 
-  /** disarmed → arming (exit delay starts); resolves once the delay elapses and armed_away/armed_home is committed. */
+  /** disarmed → arming (exit delay starts), or straight to armed_away/armed_home when the exit delay is 0; the armed state is committed when the delay elapses. */
   arm(mode: ArmMode, options: PanelCommandOptions): Promise<AlarmPanel> {
     return this.submit(mode === 'armed_away' ? 'arm_away' : 'arm_home', options);
   }
@@ -544,14 +544,13 @@ export class PanelService extends EventEmitter {
     this.clearPendingTimer();
     this.panelRepo.clearDisarmedZones(); // a fresh arming covers every zone again
     const exitDelayMs = this.delaysFor(targetMode).exitDelaySec * 1000;
+    // No exit delay: arm at once. Passing through `arming` would make the keypads announce an exit delay (and
+    // clients see a transient state) for a countdown that never exists.
+    const immediate = exitDelayMs === 0;
     const panel = this.commitPanel(
-      {
-        mode: 'arming',
-        pendingDelayEndsAt: Date.now() + exitDelayMs,
-        triggeredBy: null,
-        armedMode: targetMode,
-        bypassedDeviceIds,
-      },
+      immediate
+        ? { mode: targetMode, pendingDelayEndsAt: null, triggeredBy: null, armedMode: targetMode, bypassedDeviceIds }
+        : { mode: 'arming', pendingDelayEndsAt: Date.now() + exitDelayMs, triggeredBy: null, armedMode: targetMode, bypassedDeviceIds },
       {
         cause: 'arm_command',
         targetMode,
@@ -562,7 +561,11 @@ export class PanelService extends EventEmitter {
       },
     );
 
-    this.pendingTimer = setTimeout(() => this.completeArming(targetMode, context), exitDelayMs);
+    if (immediate) {
+      this.recordArmed(context);
+    } else {
+      this.pendingTimer = setTimeout(() => this.completeArming(targetMode, context), exitDelayMs);
+    }
     for (const sensor of context.bypassedSensors) {
       this.eventRepo.record({
         type: 'bypassed',
@@ -586,6 +589,11 @@ export class PanelService extends EventEmitter {
     }
 
     this.commitPanel({ mode: targetMode, pendingDelayEndsAt: null }, { cause: 'exit_delay_elapsed' });
+    this.recordArmed(context);
+  }
+
+  /** The `armed` history event, written when the panel reaches its armed mode (after the exit delay, or at once when there is none). */
+  private recordArmed(context: CommandContext): void {
     this.eventRepo.record({
       type: 'armed',
       source: eventSource(context.source, context.systemEvent),
