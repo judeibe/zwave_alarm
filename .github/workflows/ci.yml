@@ -13,11 +13,6 @@ on:
   # Called by zwave-js-update.yml after it merges a bump: events caused by GITHUB_TOKEN (the merge push) do not
   # start this workflow, so the update workflow runs it explicitly on the merged main.
   workflow_call:
-    inputs:
-      ref:
-        description: Branch or SHA to test, release and publish. Empty means the triggering commit.
-        type: string
-        default: ""
 
 # One run per ref. A newer pull request push cancels the stale run, but runs on main and tags queue instead:
 # cancelling one between tagging and publishing would leave a release without its image.
@@ -31,6 +26,10 @@ permissions:
 
 env:
   IMAGE_NAME: ghcr.io/${{ github.repository }}
+  # What to build. Runs called from zwave-js-update.yml (schedule, manual run) start from the commit that was
+  # current when they began, which is older than the bump they just merged, so they take the tip of main instead.
+  # A fixed value rather than a workflow input: a caller-chosen ref would let untrusted code reach the npm cache.
+  CHECKOUT_REF: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'main' || github.sha }}
 
 jobs:
   test:
@@ -40,7 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ env.CHECKOUT_REF }}
 
       - uses: actions/setup-node@v4
         with:
@@ -104,7 +103,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ env.CHECKOUT_REF }}
           fetch-depth: 0 # the commit history and tags decide the version
           persist-credentials: false # semantic-release authenticates with GITHUB_TOKEN itself
       - uses: actions/setup-node@v4
@@ -139,7 +138,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           # A release build uses the commit that carries the bumped version.
-          ref: ${{ needs.release.outputs.tag || inputs.ref || github.sha }}
+          ref: ${{ needs.release.outputs.tag || env.CHECKOUT_REF }}
 
       # A hand-pushed tag must match the files, or the image would claim a version the code does not have.
       - name: Check tag matches package version

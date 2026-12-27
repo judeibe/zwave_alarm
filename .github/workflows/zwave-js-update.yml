@@ -110,5 +110,3 @@ jobs:
       id-token: write
       attestations: write
     uses: ./.github/workflows/ci.yml
-    with:
-      ref: main
