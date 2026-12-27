@@ -121,13 +121,16 @@ jobs:
           git commit -m "$TITLE"
           git push --force origin "$BRANCH"
 
-          body="Lint, typecheck and tests passed in the update workflow."
-          [ -n "$ZWAVE_JS" ] && body="Bumps \`zwave-js\` and \`@zwave-js/core\` to $ZWAVE_JS (https://github.com/zwave-js/zwave-js/releases/tag/v$ZWAVE_JS).
-
-$body"
-          [ -n "$SERVER" ] && body="Bumps \`@zwave-js/server\` to $SERVER (https://github.com/zwave-js/zwave-js-server/releases/tag/$SERVER).
-
-$body"
+          body=""
+          if [ -n "$ZWAVE_JS" ]; then
+            body+=$(printf 'Bumps `zwave-js` and `@zwave-js/core` to %s (https://github.com/zwave-js/zwave-js/releases/tag/v%s).' "$ZWAVE_JS" "$ZWAVE_JS")
+            body+=$'\n\n'
+          fi
+          if [ -n "$SERVER" ]; then
+            body+=$(printf 'Bumps `@zwave-js/server` to %s (https://github.com/zwave-js/zwave-js-server/releases/tag/%s).' "$SERVER" "$SERVER")
+            body+=$'\n\n'
+          fi
+          body+="Lint, typecheck and tests passed in the update workflow."
           url=$(gh pr create --base main --head "$BRANCH" --title "$TITLE" --body "$body")
           gh pr merge "$url" --merge --delete-branch
           echo "bumped=true" >> "$GITHUB_OUTPUT"
