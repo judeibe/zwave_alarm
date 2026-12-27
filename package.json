@@ -20,7 +20,7 @@
   "license": "ISC",
   "dependencies": {
     "@zwave-js/core": "^15.34.1",
-    "@zwave-js/server": "^3.10.1",
+    "@zwave-js/server": "^3.13.0",
     "better-sqlite3": "^13.0.3",
     "express": "^5.2.1",
     "express-rate-limit": "^8.7.0",
