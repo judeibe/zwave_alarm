@@ -1,8 +1,9 @@
 name: Update zwave-js
 
-# Follows releases of https://github.com/zwave-js/zwave-js: when a newer release exists within the major version
-# already in package.json, bump zwave-js and @zwave-js/core (they ship in lockstep), refresh package-lock.json,
-# verify lint, typecheck and tests, then open a pull request, merge it and release it.
+# Follows releases of https://github.com/zwave-js/zwave-js and https://github.com/zwave-js/zwave-js-server: when a
+# newer release exists within the major version already in package.json, bump zwave-js and @zwave-js/core (they
+# ship in lockstep) and/or @zwave-js/server, refresh package-lock.json, verify lint, typecheck and tests, then open
+# one pull request for everything pending, merge it and release it.
 # A new major version is left for a human (a warning is logged).
 #
 # Uses the built-in GITHUB_TOKEN, which needs Settings > Actions > General > "Allow GitHub Actions to create and
@@ -22,7 +23,7 @@ permissions: {}
 
 jobs:
   update:
-    name: Bump zwave-js
+    name: Bump zwave-js packages
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -39,29 +40,54 @@ jobs:
       - name: Compare versions
         id: version
         run: |
-          latest=$(gh api repos/zwave-js/zwave-js/releases/latest --jq .tag_name)
-          latest=${latest#v}
-          current=$(node -p "require('./package.json').dependencies['zwave-js'].replace(/^[\^~]/, '')")
-          echo "current=$current latest=$latest"
-          newest=$(printf '%s\n%s\n' "$current" "$latest" | sort -V | tail -n 1)
-          if [ "$current" = "$latest" ] || [ "$newest" != "$latest" ]; then
+          # Prints the newest release of $2 when it is a newer version of the same major as dependency $1.
+          newer() {
+            local latest current newest
+            latest=$(gh api "repos/$2/releases/latest" --jq .tag_name)
+            latest=${latest#v}
+            current=$(node -p "require('./package.json').dependencies['$1'].replace(/^[\^~]/, '')")
+            echo "$1: current=$current latest=$latest" >&2
+            newest=$(printf '%s\n%s\n' "$current" "$latest" | sort -V | tail -n 1)
+            if [ "$current" = "$latest" ] || [ "$newest" != "$latest" ]; then
+              return 0
+            elif [ "${current%%.*}" != "${latest%%.*}" ]; then
+              echo "::warning::$1 $latest is a new major version (current $current); update it by hand." >&2
+            else
+              echo "$latest"
+            fi
+          }
+
+          zwave_js=$(newer zwave-js zwave-js/zwave-js)
+          server=$(newer @zwave-js/server zwave-js/zwave-js-server)
+
+          if [ -z "$zwave_js" ] && [ -z "$server" ]; then
             echo "Up to date."
             echo "bump=false" >> "$GITHUB_OUTPUT"
-          elif [ "${current%%.*}" != "${latest%%.*}" ]; then
-            echo "::warning::zwave-js $latest is a new major version (current $current); update it by hand."
-            echo "bump=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "bump=true" >> "$GITHUB_OUTPUT"
-            echo "latest=$latest" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+
+          # zwave-js and @zwave-js/core ship in lockstep. One pull request carries every pending bump.
+          title_parts=()
+          [ -n "$zwave_js" ] && title_parts+=("zwave-js and @zwave-js/core to $zwave_js")
+          [ -n "$server" ] && title_parts+=("@zwave-js/server to $server")
+          title="fix(deps): update $(printf '%s' "${title_parts[0]}"; [ "${#title_parts[@]}" -gt 1 ] && printf ' and %s' "${title_parts[1]}")"
+          branch="chore/zwave-js-update${zwave_js:+-$zwave_js}${server:+-server-$server}"
+
+          {
+            echo "bump=true"
+            echo "zwave_js=$zwave_js"
+            echo "server=$server"
+            echo "branch=$branch"
+            echo "title=$title"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Skip if a pull request is already open
         id: open
         if: steps.version.outputs.bump == 'true'
         env:
-          LATEST: ${{ steps.version.outputs.latest }}
+          BRANCH: ${{ steps.version.outputs.branch }}
         run: |
-          n=$(gh pr list --head "chore/zwave-js-$LATEST" --state open --json number --jq length)
+          n=$(gh pr list --head "$BRANCH" --state open --json number --jq length)
           echo "exists=$([ "$n" -gt 0 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v4
@@ -74,25 +100,35 @@ jobs:
         id: bump
         if: steps.version.outputs.bump == 'true' && steps.open.outputs.exists == 'false'
         env:
-          LATEST: ${{ steps.version.outputs.latest }}
+          ZWAVE_JS: ${{ steps.version.outputs.zwave_js }}
+          SERVER: ${{ steps.version.outputs.server }}
+          BRANCH: ${{ steps.version.outputs.branch }}
+          TITLE: ${{ steps.version.outputs.title }}
         run: |
-          branch="chore/zwave-js-$LATEST"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$branch"
+          git checkout -b "$BRANCH"
 
-          npm install "zwave-js@^$LATEST" "@zwave-js/core@^$LATEST" --no-audit --no-fund
+          packages=()
+          [ -n "$ZWAVE_JS" ] && packages+=("zwave-js@^$ZWAVE_JS" "@zwave-js/core@^$ZWAVE_JS")
+          [ -n "$SERVER" ] && packages+=("@zwave-js/server@^$SERVER")
+          npm install "${packages[@]}" --no-audit --no-fund
           npm run lint
           npx tsc --noEmit
           npm test
 
-          title="fix(deps): update zwave-js and @zwave-js/core to $LATEST"
           git add package.json package-lock.json
-          git commit -m "$title"
-          git push --force origin "$branch"
+          git commit -m "$TITLE"
+          git push --force origin "$BRANCH"
 
-          url=$(gh pr create --base main --head "$branch" --title "$title" \
-            --body "Bumps \`zwave-js\` and \`@zwave-js/core\` to $LATEST (https://github.com/zwave-js/zwave-js/releases/tag/v$LATEST). Lint, typecheck and tests passed in the update workflow.")
+          body="Lint, typecheck and tests passed in the update workflow."
+          [ -n "$ZWAVE_JS" ] && body="Bumps \`zwave-js\` and \`@zwave-js/core\` to $ZWAVE_JS (https://github.com/zwave-js/zwave-js/releases/tag/v$ZWAVE_JS).
+
+$body"
+          [ -n "$SERVER" ] && body="Bumps \`@zwave-js/server\` to $SERVER (https://github.com/zwave-js/zwave-js-server/releases/tag/$SERVER).
+
+$body"
+          url=$(gh pr create --base main --head "$BRANCH" --title "$TITLE" --body "$body")
           gh pr merge "$url" --merge --delete-branch
           echo "bumped=true" >> "$GITHUB_OUTPUT"
 
