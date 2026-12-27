@@ -2,14 +2,13 @@ name: Update zwave-js
 
 # Follows releases of https://github.com/zwave-js/zwave-js: when a newer release exists within the major version
 # already in package.json, bump zwave-js and @zwave-js/core (they ship in lockstep), refresh package-lock.json,
-# verify lint, typecheck and tests, then open a pull request, merge it and start the release.
+# verify lint, typecheck and tests, then open a pull request, merge it and release it.
 # A new major version is left for a human (a warning is logged).
 #
-# Uses the built-in GITHUB_TOKEN, which needs two things:
-# - Settings > Actions > General > "Allow GitHub Actions to create and approve pull requests" turned on.
-# - A manual dispatch of ci.yml after the merge. Events caused by GITHUB_TOKEN (the pull request, the push to main)
-#   do not start other workflows, except workflow_dispatch, so without that last step the merge would never be
-#   versioned, tagged or published.
+# Uses the built-in GITHUB_TOKEN, which needs Settings > Actions > General > "Allow GitHub Actions to create and
+# approve pull requests" turned on. Events caused by GITHUB_TOKEN (the pull request, the merge push) do not start
+# other workflows, so the "ci" job below runs ci.yml on the merged main as a reusable workflow: test, version, tag
+# and publish the image, exactly as a push to main would.
 on:
   schedule:
     - cron: "17 * * * *" # hourly; a run with nothing new exits in seconds
@@ -29,7 +28,8 @@ jobs:
     permissions:
       contents: write # push the bump branch, merge the pull request
       pull-requests: write # open and merge it
-      actions: write # dispatch ci.yml so the merge is released
+    outputs:
+      bumped: ${{ steps.bump.outputs.bumped }}
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
@@ -71,6 +71,7 @@ jobs:
           cache: npm
 
       - name: Bump, verify, open and merge the pull request
+        id: bump
         if: steps.version.outputs.bump == 'true' && steps.open.outputs.exists == 'false'
         env:
           LATEST: ${{ steps.version.outputs.latest }}
@@ -93,6 +94,21 @@ jobs:
           url=$(gh pr create --base main --head "$branch" --title "$title" \
             --body "Bumps \`zwave-js\` and \`@zwave-js/core\` to $LATEST (https://github.com/zwave-js/zwave-js/releases/tag/v$LATEST). Lint, typecheck and tests passed in the update workflow.")
           gh pr merge "$url" --merge --delete-branch
+          echo "bumped=true" >> "$GITHUB_OUTPUT"
 
-          # The merge push does not start CI on its own (see the top of this file), so run the release path here.
-          gh workflow run ci.yml --ref main
+  # Release what was just merged. A called workflow cannot get more permissions than its caller grants, so this
+  # lists everything ci.yml's release and docker jobs ask for.
+  ci:
+    name: Release
+    needs: update
+    if: needs.update.outputs.bumped == 'true'
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      packages: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: main
