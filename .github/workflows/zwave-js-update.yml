@@ -67,10 +67,18 @@ jobs:
           fi
 
           # zwave-js and @zwave-js/core ship in lockstep. One pull request carries every pending bump.
-          title_parts=()
-          [ -n "$zwave_js" ] && title_parts+=("zwave-js and @zwave-js/core to $zwave_js")
-          [ -n "$server" ] && title_parts+=("@zwave-js/server to $server")
-          title="fix(deps): update $(printf '%s' "${title_parts[0]}"; [ "${#title_parts[@]}" -gt 1 ] && printf ' and %s' "${title_parts[1]}")"
+          # (if, not [ ] &&: a false test as the last command of a step exits it under bash -e.)
+          what=""
+          if [ -n "$zwave_js" ]; then
+            what="zwave-js and @zwave-js/core to $zwave_js"
+          fi
+          if [ -n "$server" ]; then
+            if [ -n "$what" ]; then
+              what="$what and "
+            fi
+            what="${what}@zwave-js/server to $server"
+          fi
+          title="fix(deps): update $what"
           branch="chore/zwave-js-update${zwave_js:+-$zwave_js}${server:+-server-$server}"
 
           {
@@ -110,8 +118,12 @@ jobs:
           git checkout -b "$BRANCH"
 
           packages=()
-          [ -n "$ZWAVE_JS" ] && packages+=("zwave-js@^$ZWAVE_JS" "@zwave-js/core@^$ZWAVE_JS")
-          [ -n "$SERVER" ] && packages+=("@zwave-js/server@^$SERVER")
+          if [ -n "$ZWAVE_JS" ]; then
+            packages+=("zwave-js@^$ZWAVE_JS" "@zwave-js/core@^$ZWAVE_JS")
+          fi
+          if [ -n "$SERVER" ]; then
+            packages+=("@zwave-js/server@^$SERVER")
+          fi
           npm install "${packages[@]}" --no-audit --no-fund
           npm run lint
           npx tsc --noEmit
