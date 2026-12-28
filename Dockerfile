@@ -26,8 +26,15 @@ RUN npm run build
 RUN --mount=type=cache,target=/root/.npm \
     npm prune --omit=dev --no-audit --no-fund
 
-# ---- Runtime stage: run the compiled output on a slim Node 22 base ----
+# ---- Runtime stage: run the compiled output on a slim Node 26 base ----
 FROM node:26-slim AS runtime
+
+# Labels the Home Assistant Supervisor expects on an app image that was not built by its own builder.
+ARG BUILD_VERSION=dev
+ARG BUILD_ARCH=amd64
+LABEL io.hass.type="app" \
+      io.hass.arch="${BUILD_ARCH}" \
+      io.hass.version="${BUILD_VERSION}"
 
 ENV NODE_ENV=production
 WORKDIR /app
@@ -39,4 +46,6 @@ COPY --from=builder /app/dist ./dist
 # REST/WS API (HTTP_PORT) and the zwave-js-server WebSocket protocol (ZWAVE_SERVER_PORT).
 EXPOSE 3000 3001
 
-CMD ["node", "dist/index.js"]
+# The entry point maps a Home Assistant app's /data/options.json to environment variables first (nothing happens
+# without that file), then starts the service.
+CMD ["node", "dist/entrypoint.js"]

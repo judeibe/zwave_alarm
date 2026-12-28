@@ -99,6 +99,7 @@ in `/data/cache`, so updates no longer trigger a re-interview.
 
 - **The app stops straight after start.** Open the **Log** tab. A missing or invalid `serial_port` or network key is
   reported by name; the key itself is never printed.
+- **"file is not a database" after moving from Docker Compose.** The file in `/share/zwave_alarm/` was not a complete SQLite database (copied while the old container was still running, or only part of it). Stop the app, remove `alarm.db` and its `-wal`/`-shm` files from the app's data (restore from a backup, or reinstall to start clean), copy the file again after a clean stop of the old container, and rename it back from `alarm.db.imported` if needed.
 - **"Serial API did not respond after soft-reset (ZW0100)".** Turn off `zwave_soft_reset`.
 - **The dashboard login rejects a correct code.** Failed logins are limited to five a minute; wait and retry. A user locked
   out by too many wrong disarm codes is released after the lockout period set in the dashboard.
