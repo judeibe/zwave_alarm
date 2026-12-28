@@ -35,9 +35,14 @@ export const SECURITY_EVENT_TYPES = [
   'lock_jammed',
   'lock_offline',
   'lock_online',
+  // A code typed on a keypad was refused (unknown, locked or expired); collapsed per keypad per window:
+  'keypad_code_rejected',
 ] as const;
 export type SecurityEventType = (typeof SECURITY_EVENT_TYPES)[number];
 export type SecurityEventSource = 'user' | 'home_assistant' | 'system';
+
+/** Rejected keypad codes from one keypad within this long of the first are one event (see `recordKeypadCodeRejected`). */
+export const KEYPAD_REJECTION_WINDOW_MS = 60_000;
 
 /** The spec's HistoryEvent: an append-only log of who did what to which device (FR-011). */
 export interface SecurityEvent {
@@ -54,6 +59,12 @@ export interface SecurityEvent {
   /** The device concerned: a sensor id, or `node-<n>` for a lock, siren or keypad. Survives deleting the device. */
   deviceId: string | null;
   deviceName: string | null;
+  /** The keypad's Z-Wave node id. Only on `keypad_code_rejected`, otherwise null. */
+  keypadNodeId: number | null;
+  /** Rejected codes in this event's window (`occurredAt` is when the window opened). Only on `keypad_code_rejected`. */
+  attemptCount: number | null;
+  /** When the latest rejected code in the window was entered (epoch ms). Only on `keypad_code_rejected`. */
+  lastAttemptAt: number | null;
 }
 
 export interface RecordSecurityEventInput {
@@ -101,6 +112,9 @@ interface SecurityEventRow {
   actor: string | null;
   device_id: string | null;
   device_name: string | null;
+  keypad_node_id: number | null;
+  attempt_count: number | null;
+  last_attempt_at: number | null;
 }
 
 function toDomain(row: SecurityEventRow): SecurityEvent {
@@ -116,12 +130,20 @@ function toDomain(row: SecurityEventRow): SecurityEvent {
     actor: row.actor,
     deviceId: row.device_id,
     deviceName: row.device_name,
+    keypadNodeId: row.keypad_node_id,
+    attemptCount: row.attempt_count,
+    lastAttemptAt: row.last_attempt_at,
   };
+}
+
+function rejectionDetails(attempts: number): string {
+  return attempts === 1 ? 'Code rejected at keypad' : `Code rejected at keypad (${String(attempts)} attempts)`;
 }
 
 /**
  * Repository for the `security_events` table (data-model.md's SecurityEvent
- * entity). Append-only: no update/delete.
+ * entity). Append-only: no delete, and no update except that a `keypad_code_rejected` event's attempt count rises
+ * while its window is open.
  *
  * Emits `'event_recorded'` (the new SecurityEvent) on every `record()` call
  * so `src/api/ws-broadcaster.ts` (T029) can push `event.recorded` to
@@ -153,6 +175,9 @@ export class EventRepository extends Repository {
       actor: input.actor ?? this.defaultActor(input.source, sourceUserId),
       deviceId,
       deviceName: input.deviceName ?? this.defaultDeviceName(deviceId),
+      keypadNodeId: null,
+      attemptCount: null,
+      lastAttemptAt: null,
     };
     this.run(
       `INSERT INTO security_events
@@ -173,6 +198,93 @@ export class EventRepository extends Repository {
     );
     this.emit('event_recorded', event);
     return event;
+  }
+
+  /**
+   * Records that a code typed on a keypad was refused. A keypad sends only the code, never who typed it, so the
+   * event says nothing about whose code it was or why it failed (that a code matched a locked or expired account
+   * would tell whoever reads the history that a guess was close). The entered code is not an input here at all.
+   *
+   * Attempts from the same keypad within `KEYPAD_REJECTION_WINDOW_MS` of the window's first attempt update that
+   * event's `attemptCount` instead of adding rows; the next attempt after the window opens a new event. The
+   * lookup and write run in one immediate transaction, so concurrent attempts (even from another process on the
+   * same database) cannot each open a window or lose a count. For that, a clock passed as `now` is read inside the
+   * transaction. An event stamped later than this attempt (the system clock stepped back) is never reused.
+   *
+   * `'event_recorded'` is emitted only when a window opens: a later attempt changes an existing event, and
+   * pushing the same id again would show up as a duplicate to clients that append.
+   */
+  recordKeypadCodeRejected(
+    nodeId: number,
+    options: { deviceName?: string | null; now?: number | (() => number) } = {},
+  ): { event: SecurityEvent; opened: boolean } {
+    const result = this.transaction((): { event: SecurityEvent; opened: boolean } => {
+      const now = typeof options.now === 'function' ? options.now() : (options.now ?? Date.now());
+      const open = this.get<SecurityEventRow>(
+        `SELECT * FROM security_events
+          WHERE type = 'keypad_code_rejected' AND keypad_node_id = ? AND occurred_at > ? AND occurred_at <= ?
+          ORDER BY occurred_at DESC, rowid DESC LIMIT 1`,
+        nodeId,
+        now - KEYPAD_REJECTION_WINDOW_MS,
+        now,
+      );
+      if (open) {
+        const attempts = (open.attempt_count ?? 1) + 1;
+        const lastAttemptAt = Math.max(now, open.last_attempt_at ?? open.occurred_at);
+        this.run(
+          'UPDATE security_events SET attempt_count = ?, last_attempt_at = ?, details = ? WHERE id = ?',
+          attempts,
+          lastAttemptAt,
+          rejectionDetails(attempts),
+          open.id,
+        );
+        return {
+          event: { ...toDomain(open), attemptCount: attempts, lastAttemptAt, details: rejectionDetails(attempts) },
+          opened: false,
+        };
+      }
+      const event: SecurityEvent = {
+        id: randomUUID(),
+        type: 'keypad_code_rejected',
+        source: 'system',
+        sourceUserId: null,
+        relatedZoneId: null,
+        relatedSensorId: null,
+        details: rejectionDetails(1),
+        occurredAt: now,
+        actor: 'System',
+        deviceId: `node-${String(nodeId)}`,
+        deviceName: options.deviceName ?? null,
+        keypadNodeId: nodeId,
+        attemptCount: 1,
+        lastAttemptAt: now,
+      };
+      this.run(
+        `INSERT INTO security_events
+           (id, type, source, source_user_id, related_zone_id, related_sensor_id, details, occurred_at,
+            actor, device_id, device_name, keypad_node_id, attempt_count, last_attempt_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        event.id,
+        event.type,
+        event.source,
+        event.sourceUserId,
+        event.relatedZoneId,
+        event.relatedSensorId,
+        event.details,
+        event.occurredAt,
+        event.actor,
+        event.deviceId,
+        event.deviceName,
+        event.keypadNodeId,
+        event.attemptCount,
+        event.lastAttemptAt,
+      );
+      return { event, opened: true };
+    }).immediate();
+    if (result.opened) {
+      this.emit('event_recorded', result.event);
+    }
+    return result;
   }
 
   private defaultActor(source: SecurityEventSource, userId: string | null): string | null {

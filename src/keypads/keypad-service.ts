@@ -123,6 +123,23 @@ export class KeypadService extends EventEmitter {
     this.emit('keypad_input', { ...base, input } satisfies KeypadInputEvent);
   }
 
+  /**
+   * Publishes that a code typed on a keypad was refused, as a `'keypad_event'` with kind `code_rejected`. It goes
+   * to clients only: the controller reacts to `'keypad_input'`, which this does not emit, so there is no loop.
+   * Nothing here takes the code, so there is nothing to leak.
+   */
+  reportCodeRejected(nodeId: number, attempts: number): void {
+    const entry = this.keypads.get(nodeId);
+    if (!entry) {
+      return;
+    }
+    this.emit('keypad_event', {
+      nodeId,
+      adapterId: entry.adapter.id,
+      input: { kind: 'code_rejected', attempts },
+    } satisfies KeypadPublicEvent);
+  }
+
   /** Renders an indication on one keypad. Failures are logged, never thrown: a keypad is cosmetic to the alarm. */
   async indicate(nodeId: number, indication: KeypadIndication): Promise<void> {
     const entry = this.keypads.get(nodeId);

@@ -83,6 +83,38 @@ describe('KeypadService', () => {
     expect(publicEvent).not.toHaveBeenCalled();
   });
 
+  describe('reportCodeRejected', () => {
+    it('publishes the reporting keypad and count without feeding the event back to the controller', () => {
+      const { service } = build();
+      service.add(12, ringKeypadV2Adapter);
+      service.add(13, acmePadAdapter);
+      const publicEvent = vi.fn();
+      const internalEvent = vi.fn();
+      service.on('keypad_event', publicEvent);
+      service.on('keypad_input', internalEvent);
+
+      service.reportCodeRejected(13, 2);
+
+      expect(publicEvent).toHaveBeenCalledExactlyOnceWith({
+        nodeId: 13,
+        adapterId: acmePadAdapter.id,
+        input: { kind: 'code_rejected', attempts: 2 },
+      });
+      expect(internalEvent).not.toHaveBeenCalled();
+    });
+
+    it('does not publish a rejection from an unregistered keypad', () => {
+      const { service } = build();
+      service.add(12, ringKeypadV2Adapter);
+      const publicEvent = vi.fn();
+      service.on('keypad_event', publicEvent);
+
+      service.reportCodeRejected(99, 1);
+
+      expect(publicEvent).not.toHaveBeenCalled();
+    });
+  });
+
   it('indicates on every keypad that supports indicators, using each one\'s own adapter', async () => {
     const { service, writer } = build();
     service.add(12, ringKeypadV2Adapter);

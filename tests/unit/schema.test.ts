@@ -27,7 +27,7 @@ describe('db schema', () => {
   it('records the applied migration and is idempotent on re-run', () => {
     const db = createDatabase(':memory:');
     const applied = db.prepare('SELECT id FROM schema_migrations').all();
-    expect(applied).toEqual([{ id: '001_init' }, { id: '002_panel_armed_mode' }, { id: '003_panel_disarmed_zones' }, { id: '004_config_panel' }, { id: '005_keypad_settings' }, { id: '006_enrolled_locks' }, { id: '007_placements_and_mode_config' }, { id: '008_panel_bypassed_devices' }, { id: '009_alarm_events' }, { id: '010_sirens_and_tamper' }, { id: '011_installer_role_and_duress_code' }, { id: '012_guest_schedules' }, { id: '013_history_fields' }, { id: '014_mode_schedules' }, { id: '015_lock_automation' }, { id: '016_keypad_chirps' }, { id: '017_per_sensor_entry_settings' }, { id: '018_quick_exit' }]);
+    expect(applied).toEqual([{ id: '001_init' }, { id: '002_panel_armed_mode' }, { id: '003_panel_disarmed_zones' }, { id: '004_config_panel' }, { id: '005_keypad_settings' }, { id: '006_enrolled_locks' }, { id: '007_placements_and_mode_config' }, { id: '008_panel_bypassed_devices' }, { id: '009_alarm_events' }, { id: '010_sirens_and_tamper' }, { id: '011_installer_role_and_duress_code' }, { id: '012_guest_schedules' }, { id: '013_history_fields' }, { id: '014_mode_schedules' }, { id: '015_lock_automation' }, { id: '016_keypad_chirps' }, { id: '017_per_sensor_entry_settings' }, { id: '018_quick_exit' }, { id: '019_keypad_code_rejected' }]);
 
     // Running again must not error (CREATE TABLE would fail if re-applied) or duplicate rows.
     expect(() => runMigrations(db)).not.toThrow();
@@ -47,7 +47,7 @@ describe('db schema', () => {
       { id: '013_history_fields' },
       { id: '014_mode_schedules' },
       { id: '015_lock_automation' },
-      { id: '016_keypad_chirps' }, { id: '017_per_sensor_entry_settings' }, { id: '018_quick_exit' },
+      { id: '016_keypad_chirps' }, { id: '017_per_sensor_entry_settings' }, { id: '018_quick_exit' }, { id: '019_keypad_code_rejected' },
     ]);
   });
 
@@ -67,6 +67,42 @@ describe('db schema', () => {
 
     expect(db.prepare('SELECT mode, armed_mode FROM alarm_panel').get()).toEqual({ mode: 'armed_away', armed_mode: null });
     expect(() => db.prepare("UPDATE alarm_panel SET armed_mode = 'bogus'").run()).toThrow();
+  });
+
+  it('preserves existing history when adding keypad rejection fields', () => {
+    const db = createDatabase(':memory:');
+    // Restore the security_events schema from before migration 019.
+    db.exec(`
+      DROP INDEX idx_security_events_keypad_node;
+      ALTER TABLE security_events DROP COLUMN keypad_node_id;
+      ALTER TABLE security_events DROP COLUMN attempt_count;
+      ALTER TABLE security_events DROP COLUMN last_attempt_at;
+      DELETE FROM schema_migrations WHERE id = '019_keypad_code_rejected';
+      INSERT INTO security_events (id, type, source, occurred_at, actor)
+      VALUES ('existing-event', 'armed', 'system', 1000, 'System');
+    `);
+    const selectHistory = db.prepare('SELECT * FROM security_events WHERE id = ?');
+    const previous = selectHistory.get('existing-event') as Record<string, unknown>;
+
+    runMigrations(db);
+
+    expect(selectHistory.get('existing-event')).toEqual({
+      ...previous,
+      keypad_node_id: null,
+      attempt_count: null,
+      last_attempt_at: null,
+    });
+  });
+
+  it('requires a positive attempt count when a keypad rejection count is stored', () => {
+    const db = createDatabase(':memory:');
+    const insert = db.prepare(`
+      INSERT INTO security_events (id, type, source, occurred_at, keypad_node_id, attempt_count, last_attempt_at)
+      VALUES ('rejection', 'keypad_code_rejected', 'system', 1000, 12, ?, 1000)
+    `);
+
+    expect(() => insert.run(0)).toThrow(/CHECK constraint failed/);
+    expect(() => insert.run(1)).not.toThrow();
   });
 
   it('enforces foreign keys between zones and sensor_devices', () => {

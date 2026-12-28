@@ -132,7 +132,7 @@ this.panelService.raiseEmergency(
     if (this.options.requireCodeToArm()) {
       const auth = this.authenticate(code);
       if (!auth || auth.duress) {
-        await this.reject(nodeId, 'arm'); // a duress code only disarms
+        await this.reject(nodeId, 'arm', code !== undefined); // a duress code only disarms
         return;
       }
       user = auth.user;
@@ -173,7 +173,7 @@ this.panelService.raiseEmergency(
   private async disarm(nodeId: number, code: string | undefined): Promise<void> {
     const auth = this.authenticate(code);
     if (!auth) {
-      await this.reject(nodeId, 'disarm');
+      await this.reject(nodeId, 'disarm', code !== undefined);
       return;
     }
     const { user, duress } = auth;
@@ -256,9 +256,30 @@ this.panelService.raiseEmergency(
     return { user, duress };
   }
 
-  private async reject(nodeId: number, action: 'arm' | 'disarm'): Promise<void> {
+  /**
+   * Refuses a request: logs it, records and publishes the rejected code (when one was typed), and plays the
+   * keypad's "code rejected" tone. `codeEntered` is only whether a code was typed, never the code itself.
+   */
+  private async reject(nodeId: number, action: 'arm' | 'disarm', codeEntered: boolean): Promise<void> {
     logger.warn('keypad request rejected', { nodeId, action });
+    if (codeEntered) {
+      this.recordRejectedCode(nodeId);
+    }
     await this.keypads.indicate(nodeId, { kind: 'code_rejected' });
+  }
+
+  /** A failure to record or publish must never stop the rejection tone, so it is logged and swallowed. */
+  private recordRejectedCode(nodeId: number): void {
+    try {
+      const label = this.keypads.list().find((keypad) => keypad.nodeId === nodeId)?.label ?? null;
+      const { event } = this.eventRepo.recordKeypadCodeRejected(nodeId, { deviceName: label, now: this.now });
+      this.keypads.reportCodeRejected(nodeId, event.attemptCount ?? 1);
+    } catch (err) {
+      logger.error('failed to record rejected keypad code', {
+        nodeId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
   /** Errors that mean "not now" (already armed, beaten by a native command), as opposed to a bug. */
