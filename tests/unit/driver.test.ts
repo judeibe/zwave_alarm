@@ -27,6 +27,7 @@ const ENV_KEYS = [
   'SESSION_SECRET',
   'ZWAVE_SOFT_RESET',
   'ZWAVEJS_DISABLE_SOFT_RESET',
+  'ZWAVE_CACHE_DIR',
 ] as const;
 
 function setEnv() {
@@ -67,6 +68,16 @@ describe('zwave driver singleton', () => {
       features: { softReset: true },
     });
     expect(first).toBe(second);
+  });
+
+  it('passes ZWAVE_CACHE_DIR to zwave-js as storage.cacheDir, and leaves zwave-js its default when unset', async () => {
+    process.env.ZWAVE_CACHE_DIR = '/data/cache';
+    const { getDriver } = await import('../../src/zwave/driver.js');
+    getDriver();
+    expect(DriverCtor).toHaveBeenCalledWith(
+      '/dev/ttyACM0',
+      expect.objectContaining({ storage: { cacheDir: '/data/cache' } }),
+    );
   });
 
   it('passes ZWAVE_SOFT_RESET=false to zwave-js as features.softReset', async () => {

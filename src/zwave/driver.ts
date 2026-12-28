@@ -77,6 +77,8 @@ function createInstance(): Driver {
     securityKeys: toBytes(config.securityKeys),
     securityKeysLongRange: toBytes(config.securityKeysLongRange),
     features: { softReset: config.zwaveSoftReset },
+    // Only when configured: zwave-js's default (`cache/` under the working directory) stays for bare-metal runs.
+    ...(config.zwaveCacheDir === undefined ? {} : { storage: { cacheDir: config.zwaveCacheDir } }),
   });
   instance.on('error', onDriverError);
   instance.once('driver ready', onDriverReady);

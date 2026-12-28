@@ -1,0 +1,37 @@
+configuration:
+  serial_port:
+    name: Z-Wave controller
+    description: The serial device of your Z-Wave USB controller. Pick the /dev/serial/by-id entry, which stays the same across reboots.
+  log_level:
+    name: Log level
+    description: Minimum level written to the log. "debug" adds every Z-Wave value change and is noisy on a busy network.
+  quick_exit_on_heartbeat:
+    name: Quick exit on sensor heartbeat
+    description: Start a sensor's quick-exit window when it sends its System/Heartbeat notification (the button press).
+  zwave_soft_reset:
+    name: Soft-reset the controller on start
+    description: Turn off if the controller stops answering after the reset ("Serial API did not respond after soft-reset", ZW0100). Some sticks do this.
+  require_api_auth:
+    name: Require authentication for the API
+    description: When on, the REST and WebSocket API need a Home Assistant link token (create one in the dashboard). Turning it off lets anyone who can reach port 3000 act as an administrator.
+  s0_legacy_key:
+    name: S0 legacy key
+    description: Network key, 32 hexadecimal characters. Use the same keys as when the devices were included, or they cannot talk to the controller.
+  s2_unauthenticated_key:
+    name: S2 unauthenticated key
+    description: Network key, 32 hexadecimal characters.
+  s2_authenticated_key:
+    name: S2 authenticated key
+    description: Network key, 32 hexadecimal characters.
+  s2_access_control_key:
+    name: S2 access control key
+    description: Network key, 32 hexadecimal characters.
+  lr_s2_authenticated_key:
+    name: Long Range S2 authenticated key
+    description: Network key for Z-Wave Long Range, 32 hexadecimal characters.
+  lr_s2_access_control_key:
+    name: Long Range S2 access control key
+    description: Network key for Z-Wave Long Range, 32 hexadecimal characters.
+network:
+  3000/tcp: REST and WebSocket API
+  3001/tcp: Z-Wave JS server

@@ -23,6 +23,9 @@ export interface AppConfig {
   keypadRequireCodeToArm: boolean;
   /** Start a sensor's quick-exit window on its System/Heartbeat notification (the button press). */
   quickExitOnHeartbeat: boolean;
+  /** Directory zwave-js keeps its network cache in (ZWAVE_CACHE_DIR). Unset leaves zwave-js's own default, `cache/`
+   *  under the working directory, which a container loses whenever it is recreated. */
+  zwaveCacheDir: string | undefined;
   /** Whether zwave-js may soft-reset the controller while starting. Turn off (ZWAVE_SOFT_RESET=false) for
    *  sticks that stop answering after the reset, as some do under USB passthrough (ZW0100). */
   zwaveSoftReset: boolean;
@@ -183,6 +186,7 @@ function loadConfig(): AppConfig {
     quickExitOnHeartbeat: parseBoolean('QUICK_EXIT_ON_HEARTBEAT'),
     // Unset falls back to zwave-js's own ZWAVEJS_DISABLE_SOFT_RESET switch, since passing an explicit
     // `softReset: true` to the Driver would otherwise override it.
+    zwaveCacheDir: process.env.ZWAVE_CACHE_DIR === '' ? undefined : process.env.ZWAVE_CACHE_DIR,
     zwaveSoftReset: parseBoolean('ZWAVE_SOFT_RESET', !process.env.ZWAVEJS_DISABLE_SOFT_RESET),
   };
 }
