@@ -100,3 +100,23 @@ section {
 .badge-fault {
   color: #b8860b;
 }
+
+details {
+  margin-top: 1.5rem;
+}
+
+#setup-form input,
+#ha-link-form input {
+  display: block;
+  margin-bottom: 0.5rem;
+}
+
+#ha-link-list {
+  list-style: none;
+  padding: 0;
+}
+
+#ha-link-token-value {
+  word-break: break-all;
+  user-select: all;
+}

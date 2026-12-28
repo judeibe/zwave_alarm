@@ -1,4 +1,4 @@
-import { createServer } from 'node:http';
+import { createServer, type Server } from 'node:http';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,7 +6,8 @@ import { config } from './config/index.js';
 import { createLogger } from './config/logger.js';
 import { createDatabase } from './db/schema.js';
 import { createApp } from './api/app.js';
-import { createWebSocketServer } from './api/ws.js';
+import { createWebSocketServer, routeUpgrades } from './api/ws.js';
+import { guardIngressServer } from './api/ingress.js';
 import { createWsVerifyClient } from './api/ws-auth.js';
 import { sessionMiddleware } from './auth/session.js';
 import { attachWsBroadcaster, buildLiveSnapshot } from './api/ws-broadcaster.js';
@@ -138,18 +139,19 @@ new KeypadController(keypadService, panelService, userRepo, lockoutService, even
 const app = createApp({ panelService, userRepo, zoneRepo, sensorRepo, lockoutService, eventRepo, alarmEvents, sirenRepo, guestSchedules, modeSchedules, lockModeSettings, lockCodeSync, lockCodeSlots, haLinkRepo, driver, keypadService, keypadSettings, lockService, driverState: getDriverState });
 const httpServer = createServer(app);
 
-// Shares the REST API's HTTP server/port, per contracts/websocket-events.md's
-// `wss://<host>/api/v1/stream` endpoint.
+// One WebSocket server (and one broadcaster) behind every HTTP listener: the API listener and, in a Home Assistant
+// app, the ingress listener. Both accept upgrades for contracts/websocket-events.md's `/api/v1/stream`.
 // Authenticated at connect time, same as the REST API (session cookie or HA bearer token).
 const driverStatus = { get: getDriverState, subscribe: onDriverStateChange };
 const wss = createWebSocketServer(
   {
-    server: httpServer,
+    noServer: true,
     path: '/api/v1/stream',
     verifyClient: createWsVerifyClient({ haLinkLookup: haLinkRepo, sessionMiddleware }),
   },
   () => buildLiveSnapshot({ panelService, zoneRepo, keypadService, keypadSettings, lockService, driverStatus, alarmEvents, sirenRepo, modeSchedules }),
 );
+routeUpgrades(httpServer, wss);
 attachWsBroadcaster(wss, { panelService, sensorMapper, eventRepo, zoneRepo, keypadService, keypadSettings, lockService, driverStatus, alarmEvents, sirenRepo, modeSchedules, lockAutomation });
 
 // After the siren and broadcaster are listening: re-schedules an exit/entry delay that was in
@@ -164,6 +166,19 @@ httpServer.listen(config.httpPort, () => {
     wsPath: '/api/v1/stream',
   });
 });
+
+// Home Assistant ingress (INGRESS_PORT, set by the app): the same Express app on a second port that accepts the
+// Supervisor and nobody else. It is where the dashboard is served, and the only place the Supervisor's forwarding
+// headers are believed.
+let ingressServer: Server | undefined;
+if (config.ingressPort !== undefined) {
+  ingressServer = createServer(app);
+  guardIngressServer(ingressServer);
+  routeUpgrades(ingressServer, wss);
+  ingressServer.listen(config.ingressPort, () => {
+    logger.info('ingress listener ready', { port: config.ingressPort });
+  });
+}
 
 // The zwave-js driver/server own the serial port and can legitimately fail to
 // start (missing/unavailable controller). That must not take down the
@@ -188,6 +203,18 @@ const shutdown = createShutdown([
       }
       return new Promise<void>((resolve) => wss.close(() => resolve()));
     },
+  },
+  {
+    name: 'close ingress server',
+    run: () =>
+      new Promise<void>((resolve, reject) => {
+        if (ingressServer === undefined) {
+          resolve();
+          return;
+        }
+        ingressServer.close((err) => (err ? reject(err) : resolve()));
+        ingressServer.closeAllConnections();
+      }),
   },
   {
     name: 'close http server',

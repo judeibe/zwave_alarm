@@ -139,6 +139,7 @@ describe('config loader', () => {
       apiAuthRequired: false,
       keypadRequireCodeToArm: false,
       quickExitOnHeartbeat: false,
+      ingressPort: undefined,
       zwaveCacheDir: undefined,
       zwaveSoftReset: true,
     });
@@ -168,6 +169,36 @@ describe('config loader', () => {
 
     delete process.env.ZWAVE_SOFT_RESET;
     delete process.env.ZWAVEJS_DISABLE_SOFT_RESET;
+  });
+
+  it('reads INGRESS_PORT, treating an empty value as unset', async () => {
+    setEnv();
+    process.env.INGRESS_PORT = '8099';
+    expect((await import('../../src/config/index.js')).config.ingressPort).toBe(8099);
+
+    vi.resetModules();
+    setEnv();
+    process.env.INGRESS_PORT = '';
+    expect((await import('../../src/config/index.js')).config.ingressPort).toBeUndefined();
+
+    delete process.env.INGRESS_PORT;
+  });
+
+  it.each([
+    ['equals HTTP_PORT', { INGRESS_PORT: '3000' }],
+    ['equals ZWAVE_SERVER_PORT', { INGRESS_PORT: '3001' }],
+  ])('rejects an INGRESS_PORT that %s', async (_label, env) => {
+    setEnv();
+    Object.assign(process.env, env);
+    await expect(import('../../src/config/index.js')).rejects.toThrow(/INGRESS_PORT must differ/);
+    delete process.env.INGRESS_PORT;
+  });
+
+  it('rejects a non-numeric INGRESS_PORT', async () => {
+    setEnv();
+    process.env.INGRESS_PORT = 'ingress';
+    await expect(import('../../src/config/index.js')).rejects.toThrow(/INGRESS_PORT must be an integer/);
+    delete process.env.INGRESS_PORT;
   });
 
   it('reads ZWAVE_CACHE_DIR, treating an empty value as unset', async () => {

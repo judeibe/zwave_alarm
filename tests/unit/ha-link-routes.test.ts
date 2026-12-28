@@ -126,6 +126,41 @@ describe('Home Assistant link routes', () => {
     expect(res.status).toBe(200);
   });
 
+  it('lists the issued links as administrator, without any token or hash, and refuses members and anonymous callers', async () => {
+    const { app, userRepo } = await buildHarness();
+    const agent = await loginAsAdmin(app, userRepo);
+    const created = (await agent.post('/api/v1/ha-links').send({ label: 'Living Room HA' })).body;
+
+    const res = await agent.get('/api/v1/ha-links');
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual([
+      { id: created.id, label: 'Living Room HA', connectionStatus: 'disconnected', lastSeenAt: null, createdAt: created.createdAt },
+    ]);
+    expect(JSON.stringify(res.body)).not.toContain(created.token);
+
+    userRepo.create({ name: 'Mem', role: 'member', code: '4321' });
+    const member = request.agent(app);
+    await member.post('/api/v1/auth/login').send({ code: '4321' }).expect(200);
+    expect((await member.get('/api/v1/ha-links')).status).toBe(403);
+    expect((await request(app).get('/api/v1/ha-links')).status).toBe(401);
+  });
+
+  it('gives the Supervisor\'s identity and forwarding headers no authority on the API listener', async () => {
+    const { app } = await buildHarness();
+
+    const res = await request(app)
+      .get('/api/v1/ha-links')
+      .set('X-Remote-User-Id', 'abc')
+      .set('X-Remote-User-Name', 'owner')
+      .set('X-Remote-User-Display-Name', 'Owner')
+      .set('X-Forwarded-For', '172.30.32.2')
+      .set('X-Forwarded-Host', 'homeassistant.local')
+      .set('X-Ingress-Path', '/api/hassio_ingress/abc');
+
+    expect(res.status).toBe(401);
+  });
+
   it('deletes a link as administrator', async () => {
     const { app, userRepo, haLinkRepo } = await buildHarness();
     const agent = await loginAsAdmin(app, userRepo);

@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { ApiError } from '../api/app.js';
+import { isIngressRequest } from '../api/ingress.js';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
@@ -30,7 +31,14 @@ export function verifySameOrigin(req: Request, _res: Response, next: NextFunctio
     next();
     return;
   }
-  if (hostOf(source) !== req.headers.host) {
+  // Behind ingress the browser's Origin is Home Assistant's address, while `Host` is the app's own. The Supervisor
+  // reports the former in X-Forwarded-Host, which is only trusted on a connection that came from the Supervisor.
+  const allowedHosts: (string | undefined)[] = [req.headers.host];
+  if (isIngressRequest(req)) {
+    allowedHosts.push(req.headers['x-forwarded-host']?.toString().split(',')[0]?.trim());
+  }
+  const sourceHost = hostOf(source);
+  if (sourceHost === null || !allowedHosts.includes(sourceHost)) {
     next(new ApiError(403, 'forbidden', 'Cross-origin request rejected.'));
     return;
   }

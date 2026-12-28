@@ -53,6 +53,7 @@ map:
 environment:
   HTTP_PORT: "3000"
   ZWAVE_SERVER_PORT: "3001"
+  INGRESS_PORT: "8099"
   DB_PATH: /data/alarm.db
   ZWAVE_CACHE_DIR: /data/cache
 

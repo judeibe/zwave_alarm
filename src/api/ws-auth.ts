@@ -4,6 +4,7 @@ import type { VerifyClientCallbackAsync } from 'ws';
 import { isAuthRequired } from '../auth/authorize.js';
 import { hashToken, type HaLinkLookup } from '../auth/token.js';
 import { createLogger } from '../config/logger.js';
+import { clientIp } from './client-ip.js';
 
 const logger = createLogger('api/ws-auth');
 
@@ -58,7 +59,7 @@ export function createWsVerifyClient({ haLinkLookup, sessionMiddleware }: WsAuth
       const token = authorization.startsWith(BEARER_PREFIX) ? authorization.slice(BEARER_PREFIX.length).trim() : '';
       const accepted = token !== '' && haLinkLookup.findByTokenHash(hashToken(token)) !== undefined;
       if (!accepted) {
-        logger.warn('websocket connection rejected', { reason: 'invalid bearer token', remoteAddress: req.socket.remoteAddress });
+        logger.warn('websocket connection rejected', { reason: 'invalid bearer token', remoteAddress: clientIp(req) });
       }
       callback(accepted, accepted ? undefined : 401, accepted ? undefined : 'Unauthorized');
       return;
@@ -71,7 +72,7 @@ export function createWsVerifyClient({ haLinkLookup, sessionMiddleware }: WsAuth
         if (!accepted) {
           logger.warn('websocket connection rejected', {
             reason: session?.userId === undefined ? 'no credentials' : 'role not permitted',
-            remoteAddress: req.socket.remoteAddress,
+            remoteAddress: clientIp(req),
           });
         }
         callback(accepted, accepted ? undefined : 401, accepted ? undefined : 'Unauthorized');

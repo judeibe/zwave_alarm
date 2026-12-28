@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createServer } from 'node:http';
 import request from 'supertest';
 
 const ENV_KEYS = ['SERIAL_PORT', 'DB_PATH', 'HTTP_PORT', 'ZWAVE_SERVER_PORT', 'SESSION_SECRET'] as const;
@@ -35,6 +36,41 @@ describe('createApp', () => {
       delete process.env[key];
     }
     process.env = { ...originalEnv };
+  });
+
+  describe('dashboard', () => {
+    async function serve(options: { dashboardIngressOnly?: boolean }, onIngress: boolean) {
+      const { createApp } = await loadApp();
+      const { guardIngressServer } = await import('../../src/api/ingress.js');
+      const server = createServer(createApp(undefined, options));
+      if (onIngress) {
+        guardIngressServer(server, ['127.0.0.1', '::1']);
+      }
+      return server;
+    }
+
+    it('is served on the API listener when ingress is not configured (Compose)', async () => {
+      const res = await request(await serve({}, false)).get('/');
+
+      expect(res.status).toBe(200);
+      expect(res.text).toContain('<title>Z-Wave Alarm</title>');
+    });
+
+    it('is served only on the ingress listener when ingress is configured', async () => {
+      const onApi = await request(await serve({ dashboardIngressOnly: true }, false)).get('/');
+      const onIngress = await request(await serve({ dashboardIngressOnly: true }, true)).get('/');
+      const assetOnApi = await request(await serve({ dashboardIngressOnly: true }, false)).get('/app.js');
+
+      expect(onApi.status).toBe(404);
+      expect(assetOnApi.status).toBe(404);
+      expect(onIngress.status).toBe(200);
+    });
+
+    it('keeps the health check on the API listener either way', async () => {
+      const res = await request(await serve({ dashboardIngressOnly: true }, false)).get('/healthz');
+
+      expect(res.status).toBe(200);
+    });
   });
 
   it('returns 200 OK from /healthz', async () => {

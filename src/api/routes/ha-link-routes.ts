@@ -28,7 +28,7 @@ function toPublicHaLink(link: HomeAssistantLink): PublicHaLink {
 }
 
 /**
- * `POST /api/v1/ha-links`, `DELETE /api/v1/ha-links/{linkId}` (contracts/rest-api.md's
+ * `GET/POST /api/v1/ha-links`, `DELETE /api/v1/ha-links/{linkId}` (contracts/rest-api.md's
  * "Home Assistant Links" section), wired to T031's HaLinkRepository —
  * administrator only (FR-010a). The created token's plaintext is returned
  * exactly once, on creation; every other response only ever carries its hash
@@ -49,6 +49,10 @@ export function createHaLinkRouter({ haLinkRepo }: HaLinkRouteDeps): Router {
 
     const { link, token } = haLinkRepo.create(label, userId);
     res.status(201).json({ ...toPublicHaLink(link), token });
+  });
+
+  router.get('/ha-links', requireAuth, requireRole('administrator'), (_req, res) => {
+    res.status(200).json(haLinkRepo.list().map(toPublicHaLink));
   });
 
   router.delete('/ha-links/:linkId', requireAuth, requireRole('administrator'), (req, res) => {
