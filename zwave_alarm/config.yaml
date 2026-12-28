@@ -6,7 +6,7 @@
 # `apparmor: false`: each one lowers the rating. Ports below do not count while ingress is on.
 name: Zwave Alarm
 # Kept in step with the released image by CI (scripts/set-version.mjs --app), after the image is pushed.
-version: "3.12.1"
+version: "3.12.2"
 slug: zwave_alarm
 description: Z-Wave alarm panel with zones, keypads, locks and a siren, for Home Assistant
 url: https://github.com/judeibe/zwave_alarm
