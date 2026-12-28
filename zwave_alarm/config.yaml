@@ -1,0 +1,75 @@
+# Home Assistant app definition. Reference: https://contributors.home-assistant.io/apps/reference/configuration/
+#
+# Security rating (https://contributors.home-assistant.io/apps/reference/security-rating/):
+#   5 base + 1 custom AppArmor profile (apparmor.txt) + 2 ingress = 8.
+# Do not add host_network, host_pid, host_uts, privileged, hassio_role, docker_api, full_access or
+# `apparmor: false`: each one lowers the rating. Ports below do not count while ingress is on.
+name: Zwave Alarm
+# Kept in step with the released image by CI (scripts/set-version.mjs --app), after the image is pushed.
+version: "3.11.0"
+slug: zwave_alarm
+description: Z-Wave alarm panel with zones, keypads, locks and a siren, for Home Assistant
+url: https://github.com/judeibe/zwave_alarm
+arch:
+  - amd64
+image: ghcr.io/judeibe/zwave_alarm
+stage: stable
+# An alarm panel should be up before the rest; Home Assistant Core reconnects on its own either way.
+startup: services
+boot: auto
+# Seconds the Supervisor waits for a graceful stop (stop timers, close sockets and the database, stop zwave-js).
+timeout: 30
+# SQLite: stop the app for the backup so the database and its write-ahead log are consistent.
+backup: cold
+
+# The Z-Wave controller is a serial device; the one in use is chosen with the `serial_port` option.
+uart: true
+
+ingress: true
+ingress_port: 8099
+panel_icon: mdi:shield-home
+panel_title: Alarm
+# The dashboard has administrator functions (users, codes, Home Assistant links).
+panel_admin: true
+
+# Both off by default. Home Assistant Core reaches the app on the internal network as
+# <repository id>-zwave-alarm:3000 (and :3001 for Z-Wave JS), so no host port is needed.
+ports:
+  3000/tcp: null
+  3001/tcp: null
+ports_description:
+  3000/tcp: REST and WebSocket API (bearer token). Only needed from outside Home Assistant.
+  3001/tcp: Z-Wave JS server protocol. It has no authentication; enable it only on a trusted network.
+
+# /healthz stays 200 while the Z-Wave driver is down, so a missing stick does not restart the app.
+watchdog: http://[HOST]:3000/healthz
+
+# One-shot import of a database from a previous Docker Compose install (see DOCS.md).
+map:
+  - type: share
+    read_only: false
+
+# Fixed values, not options.
+environment:
+  HTTP_PORT: "3000"
+  ZWAVE_SERVER_PORT: "3001"
+  DB_PATH: /data/alarm.db
+  ZWAVE_CACHE_DIR: /data/cache
+
+options:
+  log_level: info
+  quick_exit_on_heartbeat: false
+  zwave_soft_reset: true
+  require_api_auth: true
+schema:
+  serial_port: device(subsystem=tty)
+  log_level: list(debug|info|warn|error)
+  quick_exit_on_heartbeat: bool
+  zwave_soft_reset: bool
+  require_api_auth: bool
+  s0_legacy_key: password(32,32)?
+  s2_unauthenticated_key: password(32,32)?
+  s2_authenticated_key: password(32,32)?
+  s2_access_control_key: password(32,32)?
+  lr_s2_authenticated_key: password(32,32)?
+  lr_s2_access_control_key: password(32,32)?

@@ -139,6 +139,7 @@ describe('config loader', () => {
       apiAuthRequired: false,
       keypadRequireCodeToArm: false,
       quickExitOnHeartbeat: false,
+      zwaveCacheDir: undefined,
       zwaveSoftReset: true,
     });
   });
@@ -167,6 +168,19 @@ describe('config loader', () => {
 
     delete process.env.ZWAVE_SOFT_RESET;
     delete process.env.ZWAVEJS_DISABLE_SOFT_RESET;
+  });
+
+  it('reads ZWAVE_CACHE_DIR, treating an empty value as unset', async () => {
+    setEnv();
+    process.env.ZWAVE_CACHE_DIR = '/data/cache';
+    expect((await import('../../src/config/index.js')).config.zwaveCacheDir).toBe('/data/cache');
+
+    vi.resetModules();
+    setEnv();
+    process.env.ZWAVE_CACHE_DIR = '';
+    expect((await import('../../src/config/index.js')).config.zwaveCacheDir).toBeUndefined();
+
+    delete process.env.ZWAVE_CACHE_DIR;
   });
 
   it('uses ZWAVE_SERVER_HOST when set', async () => {

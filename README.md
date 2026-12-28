@@ -1,4 +1,11 @@
 
+## Home Assistant app
+
+This repository is also a Home Assistant app repository: add `https://github.com/judeibe/zwave_alarm` under
+**Settings → Apps → Install app → Repositories**. The app lives in [`zwave_alarm/`](zwave_alarm/) (its
+[documentation](zwave_alarm/DOCS.md) covers setup and moving from Docker Compose) and runs the same image as the
+Compose setup. Without a Home Assistant options file the image behaves exactly as before.
+
 ## Related repositories
 
 - [ha-zwave-alarm](https://github.com/judeibe/ha-zwave-alarm): Home Assistant integration (HACS).
