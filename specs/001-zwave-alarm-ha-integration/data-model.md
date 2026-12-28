@@ -57,7 +57,7 @@ Append-only log (FR-011).
 | Field | Type | Notes |
 |---|---|---|
 | `id` | id | |
-| `type` | enum | `armed`, `disarmed`, `breach`, `alarm_triggered`, `alarm_cleared`, `device_fault`, `lockout`, `guest_code_used` |
+| `type` | enum | `armed`, `disarmed`, `breach`, `alarm_triggered`, `alarm_cleared`, `device_fault`, `lockout`, `guest_code_used`, and later kinds including `keypad_code_rejected` (see `contracts/keypads.md`) |
 | `source` | enum | `user`, `home_assistant`, `system` |
 | `sourceUserId` | reference to User, nullable | Set when `source` is `user` or a Home Assistant action was performed on behalf of a user |
 | `relatedZoneId` / `relatedSensorId` | references, nullable | Set for breach/fault events |

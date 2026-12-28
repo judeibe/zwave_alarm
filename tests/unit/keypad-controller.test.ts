@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CommandClasses } from '@zwave-js/core';
 import { createDatabase } from '../../src/db/schema.js';
 import { AlarmPanelRepository } from '../../src/alarm/panel-repository.js';
-import { EventRepository } from '../../src/events/event-repository.js';
+import { EventRepository, KEYPAD_REJECTION_WINDOW_MS } from '../../src/events/event-repository.js';
 import { ZoneRepository } from '../../src/db/repositories/zone-repository.js';
 import { PanelService } from '../../src/alarm/panel-service.js';
 import { UserRepository } from '../../src/auth/user-repository.js';
@@ -32,6 +32,8 @@ const entryControl = (eventType: number, eventData?: string) => ({
 
 function build(options: { requireCodeToArm?: boolean } = {}) {
   const setting = { requireCodeToArm: options.requireCodeToArm ?? false };
+  /** Moves the controller's clock forward without touching real timers. */
+  const clock = { offsetMs: 0 };
   const db = createDatabase(':memory:');
   const eventRepo = new EventRepository(db);
   const zoneRepo = new ZoneRepository(db);
@@ -52,11 +54,12 @@ function build(options: { requireCodeToArm?: boolean } = {}) {
   new KeypadController(keypads, panelService, userRepo, lockoutService, eventRepo, zoneRepo, {
     requireCodeToArm: () => setting.requireCodeToArm,
     guestSchedules: schedules,
+    now: () => clock.offsetMs + Date.now(),
   }).start();
   writes.length = 0; // drop the sync-on-add indication; tests look at what happens afterwards
 
   const wrote = (...expected: unknown[]) => writes.some((entry) => JSON.stringify(entry.writes) === JSON.stringify(expected));
-  return { panelService, keypads, userRepo, zoneRepo, eventRepo, writes, wrote, setting, schedules };
+  return { panelService, keypads, userRepo, zoneRepo, eventRepo, writes, wrote, setting, schedules, clock, db };
 }
 
 /** `arm()` resolves once the exit delay has started, so wait for the armed mode to actually be committed. */
@@ -175,6 +178,194 @@ describe('KeypadController', () => {
       await vi.waitFor(() => expect(panelService.getState().disarmedZoneIds).toEqual([zone.id]));
       expect(panelService.getState().mode).toBe('armed_away');
       expect(eventRepo.list().some((event) => event.type === 'guest_code_used' && event.sourceUserId === guest.id)).toBe(true);
+    });
+  });
+
+  describe('rejected codes as security events', () => {
+    const SENTINEL = '90817263';
+    const rejectedEvents = (eventRepo: EventRepository) => eventRepo.list({ types: ['keypad_code_rejected'] });
+    /** Lets the controller's async handling of the queued inputs finish. */
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+    function streamOf(keypads: KeypadService) {
+      const seen: unknown[] = [];
+      keypads.on('keypad_event', (event: unknown) => seen.push(event));
+      return seen;
+    }
+
+    it('records an unknown code', async () => {
+      const { panelService, keypads, userRepo, eventRepo } = build();
+      userRepo.create({ name: 'Ada', role: 'administrator', code: '1234' });
+      await armPanel(panelService, 'armed_away');
+
+      keypads.receive(NODE, entryControl(2, '9999'));
+
+      await vi.waitFor(() => expect(rejectedEvents(eventRepo)).toHaveLength(1));
+      expect(rejectedEvents(eventRepo)[0]).toMatchObject({ keypadNodeId: NODE, attemptCount: 1, deviceId: `node-${String(NODE)}` });
+    });
+
+    it('records a code for a locked account', async () => {
+      const { panelService, keypads, userRepo, eventRepo } = build();
+      const locked = userRepo.create({ name: 'Locked', role: 'member', code: '1111' });
+      userRepo.lock(locked.id, 300);
+      await armPanel(panelService, 'armed_away');
+
+      keypads.receive(NODE, entryControl(2, '1111'));
+
+      await vi.waitFor(() => expect(rejectedEvents(eventRepo)).toHaveLength(1));
+      expect(panelService.getState().mode).toBe('armed_away');
+    });
+
+    it('records an expired guest code', async () => {
+      const { panelService, keypads, userRepo, eventRepo } = build();
+      userRepo.create({ name: 'Old guest', role: 'guest', code: '2222', guestExpiresAt: Date.now() - 1000 });
+      await armPanel(panelService, 'armed_away');
+
+      keypads.receive(NODE, entryControl(2, '2222'));
+
+      await vi.waitFor(() => expect(rejectedEvents(eventRepo)).toHaveLength(1));
+      expect(panelService.getState().mode).toBe('armed_away');
+    });
+
+    it('records a wrong code used to arm when a code is needed to arm', async () => {
+      const { keypads, userRepo, eventRepo } = build({ requireCodeToArm: true });
+      userRepo.create({ name: 'Ada', role: 'administrator', code: '1234' });
+
+      keypads.receive(NODE, entryControl(5, '9999'));
+
+      await vi.waitFor(() => expect(rejectedEvents(eventRepo)).toHaveLength(1));
+    });
+
+    it('does not record a refusal when no code was typed, or a valid code, or a wrong code while disarmed', async () => {
+      const { panelService, keypads, userRepo, eventRepo } = build({ requireCodeToArm: true });
+      userRepo.create({ name: 'Ada', role: 'administrator', code: '1234' });
+
+      keypads.receive(NODE, entryControl(5)); // Arm Away with no code: refused, but nothing was guessed
+      keypads.receive(NODE, entryControl(2, '9999')); // disarmed, so a typed code does nothing
+      await settle();
+      keypads.receive(NODE, entryControl(5, '1234'));
+      await vi.waitFor(() => expect(panelService.getState().mode).toBe('armed_away'));
+      keypads.receive(NODE, entryControl(3, '1234'));
+      await vi.waitFor(() => expect(panelService.getState().mode).toBe('disarmed'));
+
+      expect(rejectedEvents(eventRepo)).toEqual([]);
+    });
+
+    it('collapses a burst of wrong codes into one event with the count, and a later one after the window gets a new event', async () => {
+      const { panelService, keypads, userRepo, eventRepo, clock } = build();
+      userRepo.create({ name: 'Ada', role: 'administrator', code: '1234' });
+      await armPanel(panelService, 'armed_away');
+
+      for (const code of ['1', '2', '3', '4']) {
+        keypads.receive(NODE, entryControl(2, code));
+      }
+      await vi.waitFor(() => expect(rejectedEvents(eventRepo)[0]?.attemptCount).toBe(4));
+      expect(rejectedEvents(eventRepo)).toHaveLength(1);
+
+      clock.offsetMs = KEYPAD_REJECTION_WINDOW_MS + 1_000;
+      keypads.receive(NODE, entryControl(2, '5'));
+      await vi.waitFor(() => expect(rejectedEvents(eventRepo)).toHaveLength(2));
+      expect(rejectedEvents(eventRepo).map((event) => event.attemptCount)).toEqual([1, 4]);
+    });
+
+    it('gives separate keypads separate events', async () => {
+      const { panelService, keypads, userRepo, eventRepo } = build();
+      keypads.add(13, ringKeypadV2Adapter);
+      userRepo.create({ name: 'Ada', role: 'administrator', code: '1234' });
+      await armPanel(panelService, 'armed_away');
+
+      keypads.receive(NODE, entryControl(2, '1'));
+      keypads.receive(13, entryControl(2, '2'));
+      keypads.receive(13, entryControl(2, '3'));
+
+      await vi.waitFor(() => expect(rejectedEvents(eventRepo).map((e) => e.attemptCount).sort()).toEqual([1, 2]));
+      expect(rejectedEvents(eventRepo).map((e) => e.keypadNodeId).sort()).toEqual([NODE, 13].sort());
+    });
+
+    it('publishes keypad.event code_rejected with the running attempt count, after the code_entered event', async () => {
+      const { panelService, keypads, userRepo } = build();
+      userRepo.create({ name: 'Ada', role: 'administrator', code: '1234' });
+      await armPanel(panelService, 'armed_away');
+      const seen = streamOf(keypads);
+
+      keypads.receive(NODE, entryControl(2, '1'));
+      keypads.receive(NODE, entryControl(2, '2'));
+
+      await vi.waitFor(() => expect(seen).toHaveLength(4));
+      expect(seen.filter((e) => (e as { input: { kind: string } }).input.kind === 'code_rejected')).toEqual([
+        { nodeId: NODE, adapterId: 'ring-keypad-v2', input: { kind: 'code_rejected', attempts: 1 } },
+        { nodeId: NODE, adapterId: 'ring-keypad-v2', input: { kind: 'code_rejected', attempts: 2 } },
+      ]);
+    });
+
+    it('does not publish code_rejected for a code that works', async () => {
+      const { panelService, keypads, userRepo } = build();
+      userRepo.create({ name: 'Ada', role: 'administrator', code: '1234' });
+      await armPanel(panelService, 'armed_away');
+      const seen = streamOf(keypads);
+
+      keypads.receive(NODE, entryControl(2, '1234'));
+      await vi.waitFor(() => expect(panelService.getState().mode).toBe('disarmed'));
+
+      expect(seen).toEqual([{ nodeId: NODE, adapterId: 'ring-keypad-v2', input: { kind: 'code_entered' } }]);
+    });
+
+    it('still plays the rejected tone when recording fails', async () => {
+      const { panelService, keypads, userRepo, eventRepo, wrote } = build();
+      userRepo.create({ name: 'Ada', role: 'administrator', code: '1234' });
+      await armPanel(panelService, 'armed_away');
+      vi.spyOn(eventRepo, 'recordKeypadCodeRejected').mockImplementation(() => {
+        throw new Error('database is locked');
+      });
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      keypads.receive(NODE, entryControl(2, '9999'));
+
+      await vi.waitFor(() => expect(wrote(indicatorWrite(9, 1, 1))).toBe(true));
+      vi.restoreAllMocks();
+    });
+
+    it('never stores, logs or publishes the entered code', async () => {
+      vi.stubEnv('LOG_LEVEL', 'debug');
+      const logged: string[] = [];
+      for (const method of ['log', 'error', 'warn', 'info', 'debug'] as const) {
+        vi.spyOn(console, method).mockImplementation((...args: unknown[]) => void logged.push(args.map(String).join(' ')));
+      }
+      const { panelService, keypads, userRepo, eventRepo, writes, db } = build({ requireCodeToArm: true });
+      // The sentinel is the real code of a locked account and of an expired guest, and also a code nobody has.
+      const locked = userRepo.create({ name: 'Locked', role: 'member', code: SENTINEL });
+      userRepo.lock(locked.id, 300);
+      userRepo.create({ name: 'Old guest', role: 'guest', code: `${SENTINEL}1`, guestExpiresAt: Date.now() - 1000 });
+      await armPanel(panelService, 'armed_away');
+      const keypadStream = streamOf(keypads);
+      const recorded: unknown[] = [];
+      eventRepo.on('event_recorded', (event: unknown) => recorded.push(event));
+
+      keypads.receive(NODE, entryControl(2, SENTINEL)); // locked account
+      keypads.receive(NODE, entryControl(2, `${SENTINEL}1`)); // expired guest
+      keypads.receive(NODE, entryControl(2, `${SENTINEL}2`)); // unknown
+      keypads.receive(NODE, entryControl(5, `${SENTINEL}3`)); // unknown, used to arm
+      await vi.waitFor(() => expect(rejectedEvents(eventRepo)[0]?.attemptCount).toBe(4));
+      await settle();
+
+      const everything = {
+        // Every row and every table, as stored: user codes are only kept as hashes.
+        database: db.serialize().toString('latin1'),
+        events: eventRepo.list(),
+        logs: logged,
+        stream: keypadStream,
+        recorded,
+        writes,
+      };
+      for (const [where, value] of Object.entries(everything)) {
+        const text = typeof value === 'string' ? value : JSON.stringify(value);
+        expect(text.length, where).toBeGreaterThan(0);
+        expect(text, where).not.toContain(SENTINEL);
+      }
+      expect(logged.some((line) => line.includes('keypad request rejected'))).toBe(true);
+      expect(keypadStream).toContainEqual({ nodeId: NODE, adapterId: 'ring-keypad-v2', input: { kind: 'code_rejected', attempts: 4 } });
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
     });
   });
 

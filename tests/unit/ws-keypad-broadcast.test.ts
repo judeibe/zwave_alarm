@@ -101,6 +101,38 @@ describe('keypad websocket events', () => {
     expect(JSON.stringify(message)).not.toContain('1234');
   });
 
+  it('pushes keypad.event with kind code_rejected for a refused code, without the code or the reason', async () => {
+    const harness = buildHarness();
+    const nextMessage = await connect(harness);
+    await nextMessage(0);
+
+    harness.keypadService.reportCodeRejected(12, 3);
+
+    const message = await nextMessage(1);
+    expect(message).toEqual({
+      type: 'keypad.event',
+      nodeId: 12,
+      adapterId: 'ring-keypad-v2',
+      input: { kind: 'code_rejected', attempts: 3 },
+    });
+  });
+
+  it('pushes event.recorded once when a rejected-code window opens, not again for later attempts', async () => {
+    const harness = buildHarness();
+    const nextMessage = await connect(harness);
+    await nextMessage(0);
+
+    harness.eventRepo.recordKeypadCodeRejected(12, { deviceName: 'Ring Keypad' });
+    harness.eventRepo.recordKeypadCodeRejected(12, { deviceName: 'Ring Keypad' });
+    harness.eventRepo.record({ type: 'armed', source: 'user' });
+
+    expect(await nextMessage(1)).toMatchObject({
+      type: 'event.recorded',
+      event: { type: 'keypad_code_rejected', deviceId: 'node-12', deviceName: 'Ring Keypad', actor: 'System', details: 'Code rejected at keypad' },
+    });
+    expect(await nextMessage(2)).toMatchObject({ type: 'event.recorded', event: { type: 'armed' } });
+  });
+
   it('includes the keypad settings in the snapshot and pushes keypad.settings when they change', async () => {
     const harness = buildHarness();
     const nextMessage = await connect(harness);

@@ -399,6 +399,19 @@ const MIGRATIONS: Migration[] = [
       ALTER TABLE sensor_devices RENAME COLUMN quick_entry_supported TO quick_exit_enabled;
     `,
   },
+  {
+    // A rejected keypad code (unknown, locked or expired) is recorded as a `keypad_code_rejected` event, one per
+    // keypad node per 60-second window. The window's first attempt creates the row and later ones raise
+    // `attempt_count`. The entered code is never stored, and neither is why it was rejected (see EventRepository).
+    id: '019_keypad_code_rejected',
+    sql: `
+      ALTER TABLE security_events ADD COLUMN keypad_node_id INTEGER;
+      ALTER TABLE security_events ADD COLUMN attempt_count INTEGER CHECK (attempt_count IS NULL OR attempt_count >= 1);
+      ALTER TABLE security_events ADD COLUMN last_attempt_at INTEGER;
+      CREATE INDEX idx_security_events_keypad_node ON security_events(keypad_node_id, occurred_at)
+        WHERE keypad_node_id IS NOT NULL;
+    `,
+  },
 ];
 
 function ensureMigrationsTable(db: Database.Database): void {

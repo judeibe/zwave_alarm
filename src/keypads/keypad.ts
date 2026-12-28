@@ -20,7 +20,12 @@ export type KeypadInput =
 /** `KeypadInput` with any entered code removed: the form that is safe to log or push to clients. */
 export type PublicKeypadInput =
   | { kind: 'code_entered' | 'arm_away' | 'arm_home' | 'disarm' | 'cancel' }
-  | { kind: 'emergency'; emergency: EmergencyKind };
+  | { kind: 'emergency'; emergency: EmergencyKind }
+  /**
+   * Not something a keypad sends: the panel refused a code typed on it. `attempts` is how many codes this keypad has
+   * had refused in the current 60-second window, this one included. Carries nothing about the code or why it failed.
+   */
+  | { kind: 'code_rejected'; attempts: number };
 
 export function toPublicInput(input: KeypadInput): PublicKeypadInput {
   return input.kind === 'emergency' ? { kind: 'emergency', emergency: input.emergency } : { kind: input.kind };
