@@ -272,7 +272,7 @@ this.panelService.raiseEmergency(
   private recordRejectedCode(nodeId: number): void {
     try {
       const label = this.keypads.list().find((keypad) => keypad.nodeId === nodeId)?.label ?? null;
-      const { event } = this.eventRepo.recordKeypadCodeRejected(nodeId, { deviceName: label, now: this.now() });
+      const { event } = this.eventRepo.recordKeypadCodeRejected(nodeId, { deviceName: label, now: this.now });
       this.keypads.reportCodeRejected(nodeId, event.attemptCount ?? 1);
     } catch (err) {
       logger.error('failed to record rejected keypad code', {

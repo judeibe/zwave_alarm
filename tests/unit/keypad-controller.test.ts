@@ -236,6 +236,15 @@ describe('KeypadController', () => {
       await vi.waitFor(() => expect(rejectedEvents(eventRepo)).toHaveLength(1));
     });
 
+    it('records a wrong code used with Disarm while already disarmed', async () => {
+      const { keypads, userRepo, eventRepo } = build();
+      userRepo.create({ name: 'Ada', role: 'administrator', code: '1234' });
+
+      keypads.receive(NODE, entryControl(3, '9999'));
+
+      await vi.waitFor(() => expect(rejectedEvents(eventRepo)).toHaveLength(1));
+    });
+
     it('does not record a refusal when no code was typed, or a valid code, or a wrong code while disarmed', async () => {
       const { panelService, keypads, userRepo, eventRepo } = build({ requireCodeToArm: true });
       userRepo.create({ name: 'Ada', role: 'administrator', code: '1234' });
@@ -292,8 +301,10 @@ describe('KeypadController', () => {
       keypads.receive(NODE, entryControl(2, '2'));
 
       await vi.waitFor(() => expect(seen).toHaveLength(4));
-      expect(seen.filter((e) => (e as { input: { kind: string } }).input.kind === 'code_rejected')).toEqual([
+      expect(seen).toEqual([
+        { nodeId: NODE, adapterId: 'ring-keypad-v2', input: { kind: 'code_entered' } },
         { nodeId: NODE, adapterId: 'ring-keypad-v2', input: { kind: 'code_rejected', attempts: 1 } },
+        { nodeId: NODE, adapterId: 'ring-keypad-v2', input: { kind: 'code_entered' } },
         { nodeId: NODE, adapterId: 'ring-keypad-v2', input: { kind: 'code_rejected', attempts: 2 } },
       ]);
     });
@@ -318,10 +329,12 @@ describe('KeypadController', () => {
         throw new Error('database is locked');
       });
       vi.spyOn(console, 'error').mockImplementation(() => {});
+      const seen = streamOf(keypads);
 
       keypads.receive(NODE, entryControl(2, '9999'));
 
       await vi.waitFor(() => expect(wrote(indicatorWrite(9, 1, 1))).toBe(true));
+      expect(seen).toEqual([{ nodeId: NODE, adapterId: 'ring-keypad-v2', input: { kind: 'code_entered' } }]);
       vi.restoreAllMocks();
     });
 

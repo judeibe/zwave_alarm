@@ -156,6 +156,22 @@ describe('EventRepository.recordKeypadCodeRejected', () => {
     expect(events.map((e) => e.attemptCount)).toEqual([1, 2]);
   });
 
+  it('does not fold an attempt into an event from the future when the clock has stepped back', () => {
+    const repo = new EventRepository(createDatabase(':memory:'));
+    const recorded = vi.fn();
+    repo.on('event_recorded', recorded);
+    const future = repo.recordKeypadCodeRejected(12, { now: T0 + 10 * WINDOW }).event;
+
+    const back = repo.recordKeypadCodeRejected(12, { now: T0 });
+    const again = repo.recordKeypadCodeRejected(12, { now: T0 + 1 });
+
+    expect(back.opened).toBe(true);
+    expect(back.event.id).not.toBe(future.id);
+    expect(again).toMatchObject({ opened: false, event: { id: back.event.id, attemptCount: 2 } });
+    expect(repo.findById(future.id)?.attemptCount).toBe(1);
+    expect(recorded).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps separate keypads in separate events', () => {
     const repo = new EventRepository(createDatabase(':memory:'));
 
