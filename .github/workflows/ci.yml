@@ -53,6 +53,21 @@ jobs:
       - run: npx tsc --noEmit
       - run: npm test
 
+  # The Home Assistant app's AppArmor profile only counts toward its security rating if the Supervisor can load it,
+  # so a profile that does not parse blocks the release. `-Q` skips loading it into the kernel, `-K` the cache.
+  apparmor:
+    name: AppArmor profile syntax
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
+      - name: Install the AppArmor parser
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends apparmor
+      - name: Parse the profile
+        run: sudo apparmor_parser -QK zwave_alarm/apparmor.txt
+
   # Every commit must follow Conventional Commits (https://www.conventionalcommits.org/en/v1.0.0/).
   commits:
     name: Conventional commits
@@ -86,7 +101,7 @@ jobs:
 
   release:
     name: Version and tag
-    needs: test
+    needs: [test, apparmor]
     # push, or called from a workflow running on main (schedule, manual run).
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -124,9 +139,9 @@ jobs:
 
   docker:
     name: Build and push image
-    needs: [test, release]
+    needs: [test, apparmor, release]
     # release is skipped on everything but manual runs, which must not skip the build.
-    if: ${{ !cancelled() && needs.test.result == 'success' && needs.release.result != 'failure' }}
+    if: ${{ !cancelled() && needs.test.result == 'success' && needs.apparmor.result == 'success' && needs.release.result != 'failure' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
