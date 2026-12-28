@@ -6,7 +6,11 @@ const dockerfile = readFileSync(fileURLToPath(new URL('../../Dockerfile', import
 
 describe('Dockerfile', () => {
   it('starts the entry point, which prepares a Home Assistant app environment and then the service', () => {
-    expect(dockerfile).toMatch(/^CMD \["node", "dist\/entrypoint\.js"\]$/m);
+    expect(dockerfile).toMatch(/^ENTRYPOINT \["node", "dist\/entrypoint\.js"\]$/m);
+  });
+
+  it('replaces the base image\'s shell entrypoint rather than relying on CMD (docker-entrypoint.sh needs /bin/sh)', () => {
+    expect(dockerfile).not.toMatch(/^CMD\b/m);
   });
 
   it('labels the image the way the Home Assistant Supervisor expects, with build-time values', () => {

@@ -24,10 +24,18 @@ profile zwave_alarm flags=(attach_disconnected,mediate_deleted) {
   deny ptrace,
 
   # --- Programs ------------------------------------------------------------------------------------------------
-  # Docker's init (PID 1, because the app keeps the default `init: true`) and the node binary it starts.
+  # Docker's init (PID 1, because the app keeps the default `init: true`) and the node binary it starts. The image
+  # declares `ENTRYPOINT ["node", "dist/entrypoint.js"]`, so nothing else is executed.
   /sbin/docker-init rix,
   /usr/local/bin/node rix,
   /usr/local/bin/** r,
+
+  # Fallback only. The node base image's own entrypoint is the shell script docker-entrypoint.sh, which needs the
+  # script and /bin/sh (dash). Our Dockerfile replaces it, and the profile used to deny it (the cause of
+  # "tini: exec docker-entrypoint.sh failed: Permission denied"). Allowing it keeps the app starting if the
+  # ENTRYPOINT is ever dropped; the shell still runs under this same profile. Nothing else (env, coreutils) is reached.
+  /usr/local/bin/docker-entrypoint.sh rix,
+  /{usr/,}bin/dash rix,
 
   # Shared libraries node and the better-sqlite3 native addon link against (mapped executable: `m`).
   /{usr/,}lib/** mr,
@@ -60,12 +68,15 @@ profile zwave_alarm flags=(attach_disconnected,mediate_deleted) {
   /dev/serial/** r,
 
   # --- Runtime information node reads --------------------------------------------------------------------------
-  # CPU count and model, memory size, cgroup limits (for the heap size) and uptime.
+  # CPU count and model, memory size, cgroup limits (for the heap size), uptime and the kernel version.
+  # AppArmor checks the resolved path, so /proc/self/... shows up as /proc/<pid>/...: a /proc/self rule never matches.
+  # /proc/<pid>/stat and /proc/<pid>/cgroup were the two reads a complain-mode run logged.
   /proc/cpuinfo r,
   /proc/meminfo r,
   /proc/stat r,
   /proc/uptime r,
-  /proc/self/** r,
+  /proc/version_signature r,
+  /proc/[0-9]*/{stat,statm,status,cgroup,limits} r,
   /sys/devices/system/cpu/ r,
   /sys/devices/system/cpu/** r,
   /sys/fs/cgroup/ r,
@@ -77,6 +88,7 @@ profile zwave_alarm flags=(attach_disconnected,mediate_deleted) {
   /etc/resolv.conf r,
   /etc/nsswitch.conf r,
   /etc/host.conf r,
+  /etc/gai.conf r,
   /etc/services r,
   /etc/passwd r,
   /etc/group r,

@@ -47,5 +47,7 @@ COPY --from=builder /app/dist ./dist
 EXPOSE 3000 3001
 
 # The entry point maps a Home Assistant app's /data/options.json to environment variables first (nothing happens
-# without that file), then starts the service.
-CMD ["node", "dist/entrypoint.js"]
+# without that file), then starts the service. ENTRYPOINT, not CMD, on purpose: the node base image's own entrypoint
+# is the shell script docker-entrypoint.sh, which needs /bin/sh and a script exec that the app's AppArmor profile
+# (zwave_alarm/apparmor.txt) does not and should not allow. Declaring ENTRYPOINT also clears the base image's CMD.
+ENTRYPOINT ["node", "dist/entrypoint.js"]

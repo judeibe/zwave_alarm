@@ -18,6 +18,37 @@ sudo apparmor_parser -QK zwave_alarm/apparmor.txt   # -Q: do not load into the k
 CI runs the same command in the `AppArmor profile syntax` job. A profile that does not parse makes the install fail or the
 rating show 7 instead of 8.
 
+## 1b. Run the image under the profile on any Linux Docker host (no Home Assistant needed)
+
+Running the image with `docker run` uses Docker's default profile, which allows far more, so a local smoke test proves
+nothing about this profile (this is how a profile that denied the image's own entrypoint once reached users). On a Linux
+machine with AppArmor and Docker (a plain Ubuntu host works; so does the Colima or Lima VM on macOS, via `colima ssh`):
+
+```sh
+# Load it the way the Supervisor does: the profile is renamed to the app id. Add `,complain` to the flags first to learn
+# what is missing instead of enforcing.
+sed 's/^profile zwave_alarm /profile ef5d7d70_zwave_alarm /' zwave_alarm/apparmor.txt | sudo tee /tmp/ef5d7d70_zwave_alarm >/dev/null
+sudo apparmor_parser -r -W /tmp/ef5d7d70_zwave_alarm
+
+# An options volume like the Supervisor's /data, then run with --init (the app keeps `init: true`) and the profile.
+docker volume create za-data
+docker run --rm -v za-data:/data --entrypoint sh zwave-alarm \
+  -c 'printf "{\"serial_port\":\"/dev/ttyACM0\",\"log_level\":\"info\",\"zwave_soft_reset\":true,\"require_api_auth\":true,\"quick_exit_on_heartbeat\":false}" > /data/options.json'
+sudo dmesg -C
+docker run -d --name za --init --security-opt apparmor=ef5d7d70_zwave_alarm -v za-data:/data \
+  -e HTTP_PORT=3000 -e ZWAVE_SERVER_PORT=3001 -e INGRESS_PORT=8099 -e DB_PATH=/data/alarm.db -e ZWAVE_CACHE_DIR=/data/cache \
+  -p 127.0.0.1:3000:3000 zwave-alarm
+curl -s localhost:3000/healthz                     # {"status":"ok"}; a profile that cannot exec the image fails before this
+docker exec za node -e "fetch('https://example.com').then(r => console.log(r.status))"   # DNS and TLS rules
+docker stop za                                     # exit code 0
+sudo dmesg | grep 'apparmor=' | grep ef5d7d70_zwave_alarm   # nothing in enforce mode; ALLOWED lines in complain mode
+```
+
+`[FATAL tini (7)] exec docker-entrypoint.sh failed: Permission denied` means the profile does not allow the image's
+entrypoint to execute. A path in a log line is the resolved path (`/proc/self/stat` is logged as `/proc/7/stat`, and
+`/bin/dash` as `/usr/bin/dash`), so write rules for the resolved one. `tests/unit/apparmor-exec.test.ts` checks the
+exec part of this on every build; it cannot replace the run above.
+
 ## 2. Install the app as a local app in complain mode
 
 In `complain` mode AppArmor allows everything and writes what it would have denied to the audit log.
