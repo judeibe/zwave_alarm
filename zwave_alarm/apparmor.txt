@@ -1,0 +1,107 @@
+#include <tunables/global>
+
+# AppArmor profile for the Zwave Alarm app. It is what earns the +1 in the Home Assistant security rating
+# (https://contributors.home-assistant.io/apps/reference/security-rating/): a custom profile that is loaded.
+#
+# The Supervisor replaces the name on the profile line below with the app's id when it loads the file, so keep
+# exactly one top-level `profile` line, named after the slug. Rules that name the profile itself therefore use
+# the `*_zwave_alarm` glob.
+#
+# How to change it: docs/apparmor-testing.md (run with `complain` added to the flags, read the audit log, add what
+# is missing, remove `complain`). Repeat on every dependency update that changes what node touches.
+profile zwave_alarm flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+
+  # --- Capabilities --------------------------------------------------------------------------------------------
+  # None are granted: node runs as root inside the container but only needs ordinary file and socket access.
+  # Written out so the intent is explicit. If the audit log shows `capability dac_override` for /data, add it here.
+  deny capability sys_admin,
+  deny capability sys_module,
+  deny capability sys_ptrace,
+  deny capability sys_rawio,
+  deny capability net_admin,
+  deny capability net_raw,
+  deny ptrace,
+
+  # --- Programs ------------------------------------------------------------------------------------------------
+  # Docker's init (PID 1, because the app keeps the default `init: true`) and the node binary it starts.
+  /sbin/docker-init rix,
+  /usr/local/bin/node rix,
+  /usr/local/bin/** r,
+
+  # Shared libraries node and the better-sqlite3 native addon link against (mapped executable: `m`).
+  /{usr/,}lib/** mr,
+  /usr/local/lib/** r,
+
+  # --- The application -----------------------------------------------------------------------------------------
+  # Compiled JavaScript, node_modules and the better-sqlite3 addon (a .node shared object, which needs `m`).
+  /app/ r,
+  /app/** mr,
+
+  # --- Data ----------------------------------------------------------------------------------------------------
+  # The app's private /data: SQLite database and its WAL/SHM files (locking needs `k`), the zwave-js network cache
+  # (/data/cache), the session secret and options.json.
+  /data/ r,
+  /data/** rwk,
+
+  # One-shot database import from a previous Docker Compose install (the `share` folder, mapped read-write).
+  /share/ r,
+  /share/zwave_alarm/ r,
+  /share/zwave_alarm/** rw,
+
+  /tmp/ r,
+  /tmp/** rwk,
+
+  # --- Z-Wave controller ---------------------------------------------------------------------------------------
+  # The by-id symlinks resolve to these device nodes. The serial library takes an advisory lock on the port (`k`).
+  /dev/ttyACM[0-9]* rwk,
+  /dev/ttyUSB[0-9]* rwk,
+  /dev/serial/ r,
+  /dev/serial/** r,
+
+  # --- Runtime information node reads --------------------------------------------------------------------------
+  # CPU count and model, memory size, cgroup limits (for the heap size) and uptime.
+  /proc/cpuinfo r,
+  /proc/meminfo r,
+  /proc/stat r,
+  /proc/uptime r,
+  /proc/self/** r,
+  /sys/devices/system/cpu/ r,
+  /sys/devices/system/cpu/** r,
+  /sys/fs/cgroup/ r,
+  /sys/fs/cgroup/** r,
+
+  # --- Name resolution, TLS and time zone ----------------------------------------------------------------------
+  # Outgoing HTTPS (zwave-js device configuration and firmware lookups) and Home Assistant's internal DNS.
+  /etc/hosts r,
+  /etc/resolv.conf r,
+  /etc/nsswitch.conf r,
+  /etc/host.conf r,
+  /etc/services r,
+  /etc/passwd r,
+  /etc/group r,
+  /etc/localtime r,
+  /etc/ssl/ r,
+  /etc/ssl/** r,
+  /etc/ca-certificates/ r,
+  /etc/ca-certificates/** r,
+  /usr/share/ca-certificates/ r,
+  /usr/share/ca-certificates/** r,
+  /usr/share/zoneinfo/ r,
+  /usr/share/zoneinfo/** r,
+
+  # --- Network -------------------------------------------------------------------------------------------------
+  # The HTTP/WebSocket API (3000), ingress (8099) and zwave-js-server (3001) listeners, outgoing HTTPS and DNS.
+  network inet stream,
+  network inet6 stream,
+  network inet dgram,
+  network inet6 dgram,
+  # Listing the network interfaces (os.networkInterfaces) asks the kernel over a netlink route socket.
+  network netlink raw,
+
+  # --- Signals -------------------------------------------------------------------------------------------------
+  # `docker stop` and the Supervisor deliver SIGTERM from outside the container; docker-init forwards it to node
+  # (both run under this profile).
+  signal (receive) peer=unconfined,
+  signal (send, receive) peer=*_zwave_alarm,
+}
