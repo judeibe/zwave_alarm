@@ -112,6 +112,29 @@ describe('event routes', () => {
     expect(res.body.map((e: { id: string }) => e.id)).toEqual([second.id, first.id]);
   });
 
+  it('filters for keypad rejections and returns the persisted count and timestamps', async () => {
+    const { app, userRepo, eventRepo } = await buildHarness();
+    const agent = await loginAs(app, userRepo, 'member', 'member1');
+    eventRepo.record({ type: 'armed', source: 'system' });
+    const start = 1_700_000_000_000;
+    const { event } = eventRepo.recordKeypadCodeRejected(12, { now: start });
+    eventRepo.recordKeypadCodeRejected(12, { now: start + 1_000 });
+
+    const res = await agent.get('/api/v1/events').query({ type: 'keypad_code_rejected' }).expect(200);
+
+    expect(res.body).toMatchObject([
+      {
+        id: event.id,
+        type: 'keypad_code_rejected',
+        keypadNodeId: 12,
+        attemptCount: 2,
+        occurredAt: start,
+        lastAttemptAt: start + 1_000,
+        sourceUserId: null,
+      },
+    ]);
+  });
+
   it('filters by since', async () => {
     const { app, userRepo, eventRepo } = await buildHarness();
     const agent = await loginAs(app, userRepo, 'administrator', 'admin1');

@@ -69,6 +69,42 @@ describe('db schema', () => {
     expect(() => db.prepare("UPDATE alarm_panel SET armed_mode = 'bogus'").run()).toThrow();
   });
 
+  it('preserves existing history when adding keypad rejection fields', () => {
+    const db = createDatabase(':memory:');
+    // Restore the security_events schema from before migration 019.
+    db.exec(`
+      DROP INDEX idx_security_events_keypad_node;
+      ALTER TABLE security_events DROP COLUMN keypad_node_id;
+      ALTER TABLE security_events DROP COLUMN attempt_count;
+      ALTER TABLE security_events DROP COLUMN last_attempt_at;
+      DELETE FROM schema_migrations WHERE id = '019_keypad_code_rejected';
+      INSERT INTO security_events (id, type, source, occurred_at, actor)
+      VALUES ('existing-event', 'armed', 'system', 1000, 'System');
+    `);
+    const selectHistory = db.prepare('SELECT * FROM security_events WHERE id = ?');
+    const previous = selectHistory.get('existing-event') as Record<string, unknown>;
+
+    runMigrations(db);
+
+    expect(selectHistory.get('existing-event')).toEqual({
+      ...previous,
+      keypad_node_id: null,
+      attempt_count: null,
+      last_attempt_at: null,
+    });
+  });
+
+  it('requires a positive attempt count when a keypad rejection count is stored', () => {
+    const db = createDatabase(':memory:');
+    const insert = db.prepare(`
+      INSERT INTO security_events (id, type, source, occurred_at, keypad_node_id, attempt_count, last_attempt_at)
+      VALUES ('rejection', 'keypad_code_rejected', 'system', 1000, 12, ?, 1000)
+    `);
+
+    expect(() => insert.run(0)).toThrow(/CHECK constraint failed/);
+    expect(() => insert.run(1)).not.toThrow();
+  });
+
   it('enforces foreign keys between zones and sensor_devices', () => {
     const db = createDatabase(':memory:');
     expect(() =>

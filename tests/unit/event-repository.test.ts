@@ -184,6 +184,20 @@ describe('EventRepository.recordKeypadCodeRejected', () => {
     expect(repo.list({ deviceId: 'node-13' })).toHaveLength(1);
   });
 
+  it('counts an attempt after a clock rollback without moving the last attempt backward', () => {
+    const repo = new EventRepository(createDatabase(':memory:'));
+    const first = repo.recordKeypadCodeRejected(12, { now: T0 }).event;
+    repo.recordKeypadCodeRejected(12, { now: T0 + 5_000 });
+
+    const result = repo.recordKeypadCodeRejected(12, { now: T0 + 1_000 });
+
+    expect(result).toMatchObject({
+      opened: false,
+      event: { id: first.id, attemptCount: 3, occurredAt: T0, lastAttemptAt: T0 + 5_000 },
+    });
+    expect(repo.findById(first.id)).toEqual(result.event);
+  });
+
   it('emits event_recorded only when a window opens', () => {
     const repo = new EventRepository(createDatabase(':memory:'));
     const recorded = vi.fn();
