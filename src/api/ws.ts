@@ -1,6 +1,7 @@
 import { WebSocketServer, type ServerOptions, type WebSocket } from 'ws';
-import type { IncomingMessage } from 'node:http';
+import type { IncomingMessage, Server } from 'node:http';
 import { createLogger } from '../config/logger.js';
+import { clientIp } from './client-ip.js';
 
 const logger = createLogger('api/ws');
 
@@ -53,7 +54,7 @@ function isPingMessage(value: unknown): boolean {
  */
 export function registerConnectionHandlers(wss: WebSocketServer, buildSnapshot: () => Record<string, unknown> = stubSnapshot): void {
   wss.on('connection', (socket: WebSocket, req?: IncomingMessage) => {
-    const remoteAddress = req?.socket.remoteAddress ?? null;
+    const remoteAddress = req ? clientIp(req) : null;
     logger.info('websocket client connected', { remoteAddress, clients: wss.clients.size });
     socket.on('close', (code) => {
       logger.info('websocket client disconnected', { remoteAddress, code, clients: wss.clients.size });
@@ -96,4 +97,15 @@ export function createWebSocketServer(options: ServerOptions, buildSnapshot?: ()
   const wss = new WebSocketServer(options);
   registerConnectionHandlers(wss, buildSnapshot);
   return wss;
+}
+
+/**
+ * Feeds the WebSocket upgrades of `server` to a `noServer` WebSocketServer. Several HTTP servers (the API listener and
+ * the Home Assistant ingress listener) can share one WebSocketServer this way, so one broadcaster serves them all.
+ * The server's own `path` and `verifyClient` checks still run in `handleUpgrade`.
+ */
+export function routeUpgrades(server: Server, wss: WebSocketServer): void {
+  server.on('upgrade', (req, socket, head) => {
+    wss.handleUpgrade(req, socket, head, (client) => wss.emit('connection', client, req));
+  });
 }

@@ -24,6 +24,7 @@ import type { DriverState } from '../zwave/driver.js';
 import { configureHaLinkAuth } from '../auth/token.js';
 import { configureAuthRequired } from '../auth/authorize.js';
 import { config } from '../config/index.js';
+import { isIngressRequest } from './ingress.js';
 import { requestLogger } from './request-logger.js';
 import { createAuthRouter } from './routes/auth-routes.js';
 import { createPanelRouter } from './routes/panel-routes.js';
@@ -136,6 +137,12 @@ export interface AppDeps {
   driverState?: () => DriverState;
 }
 
+export interface AppOptions {
+  /** Serve the dashboard only to requests that arrived on the Home Assistant ingress listener. Defaults to whether
+   *  INGRESS_PORT is configured, so a Compose install (no ingress) keeps serving it on the API port. */
+  dashboardIngressOnly?: boolean;
+}
+
 /**
  * Builds the Express app: JSON body parsing, `/healthz` (and `/readyz` once a driver state is supplied) routes, and the
  * catch-all error-handling middleware — always present. When `deps` is
@@ -146,7 +153,8 @@ export interface AppDeps {
  * real database/driver/services graph. This module still does not call
  * `.listen()` — process bootstrap (src/index.ts) owns that.
  */
-export function createApp(deps?: AppDeps): Express {
+export function createApp(deps?: AppDeps, options: AppOptions = {}): Express {
+  const dashboardIngressOnly = options.dashboardIngressOnly ?? config.ingressPort !== undefined;
   const app = express();
 
   // Scoped to /api so the dashboard's static assets don't flood the log; mounted before the body
@@ -175,7 +183,8 @@ export function createApp(deps?: AppDeps): Express {
   // never compete with a route path. Unconditional (not gated on `deps`)
   // since it has no dependency on the services graph — it talks to the API
   // over fetch()/WebSocket at runtime, same as a Home Assistant client would.
-  app.use(express.static(WEB_DIR));
+  const dashboard = express.static(WEB_DIR);
+  app.use((req, res, next) => (!dashboardIngressOnly || isIngressRequest(req) ? dashboard(req, res, next) : next()));
 
   if (deps) {
     // Wires T031's HaLinkRepository into requireHaToken (src/auth/token.ts),

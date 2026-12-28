@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const source = readFileSync(join(__dirname, '..', '..', 'src', 'web', 'app.js'), 'utf8');
+const html = readFileSync(join(__dirname, '..', '..', 'src', 'web', 'index.html'), 'utf8');
 
 /** Just enough of a DOM node to build the zone list and read it back. */
 class FakeNode {
@@ -117,5 +118,60 @@ describe('dashboard zone list', () => {
 
   it('builds nothing from HTML strings at all', () => {
     expect(source).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML/);
+  });
+});
+
+describe('dashboard URLs behind Home Assistant ingress', () => {
+  // The page is served under /api/hassio_ingress/<token>/, so anything starting with "/" leaves that prefix.
+  it('loads its stylesheet and script relative to the page', () => {
+    expect(html).toMatch(/href="styles\.css"/);
+    expect(html).toMatch(/src="app\.js"/);
+    expect(html).not.toMatch(/(?:href|src)="\//);
+  });
+
+  it('calls the API relative to the page', () => {
+    expect(source).toMatch(/const API_BASE = 'api\/v1';/);
+    expect(source).not.toMatch(/fetch\(`\//);
+    expect(source).not.toMatch(/['"`]\/api\//);
+  });
+
+  function streamUrl(href: string): string {
+    const start = source.indexOf('/** The push channel');
+    const end = source.indexOf('async function api(');
+    const run = new Function('location', 'URL', `${source.slice(source.indexOf('const API_BASE'), start)}${source.slice(start, end)}; return streamUrl;`) as (
+      ...args: unknown[]
+    ) => () => string;
+    return run({ href }, URL)();
+  }
+
+  it('opens the push channel under the ingress prefix, with ws or wss to match the page', () => {
+    expect(streamUrl('https://ha.example.org:8123/api/hassio_ingress/abc123/')).toBe(
+      'wss://ha.example.org:8123/api/hassio_ingress/abc123/api/v1/stream',
+    );
+    expect(streamUrl('http://homeassistant.local:8123/api/hassio_ingress/abc123/')).toBe(
+      'ws://homeassistant.local:8123/api/hassio_ingress/abc123/api/v1/stream',
+    );
+  });
+
+  it('still works when served from the root (Compose)', () => {
+    expect(streamUrl('http://alarm:3000/')).toBe('ws://alarm:3000/api/v1/stream');
+  });
+});
+
+describe('dashboard first run and Home Assistant link', () => {
+  it('offers to create the administrator, and the link card, as forms in the page', () => {
+    expect(html).toContain('id="setup-form"');
+    expect(html).toContain('id="ha-link-form"');
+    expect(html).toMatch(/id="ha-links-section"[^>]*hidden/);
+  });
+
+  it('shows the new token as text, once, and never builds markup from it', () => {
+    expect(source).toContain("el.haLinkTokenValue.textContent = created.token;");
+    expect(source).not.toMatch(/innerHTML|insertAdjacentHTML|outerHTML/);
+  });
+
+  it('creates the first administrator with a four-digit code, then signs in with it', () => {
+    expect(source).toMatch(/api\('\/users', \{ method: 'POST', body: JSON\.stringify\(\{ name, role: 'administrator', code, confirmCode \}\) \}\)/);
+    expect(source).toMatch(/api\('\/auth\/login', \{ method: 'POST', body: JSON\.stringify\(\{ code \}\) \}\)/);
   });
 });

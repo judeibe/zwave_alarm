@@ -4,7 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Z-Wave Alarm</title>
-    <link rel="stylesheet" href="/styles.css" />
+    <!-- Relative on purpose: behind Home Assistant ingress this page lives under /api/hassio_ingress/<token>/. -->
+    <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <header>
@@ -21,6 +22,21 @@
           <button type="submit">Log in</button>
         </form>
         <p id="login-error" class="error" role="alert"></p>
+
+        <details id="setup-details">
+          <summary>First time? Create the administrator</summary>
+          <p>Only works while no account exists yet. The code is four digits.</p>
+          <form id="setup-form">
+            <label for="setup-name">Name</label>
+            <input id="setup-name" name="name" type="text" autocomplete="off" maxlength="100" required />
+            <label for="setup-code">Code</label>
+            <input id="setup-code" name="code" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" required />
+            <label for="setup-confirm">Repeat the code</label>
+            <input id="setup-confirm" name="confirmCode" type="password" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="off" required />
+            <button type="submit">Create administrator</button>
+          </form>
+          <p id="setup-error" class="error" role="alert"></p>
+        </details>
       </section>
 
       <section id="dashboard-section" hidden>
@@ -49,6 +65,25 @@
           <p id="panel-error" class="error" role="alert"></p>
         </section>
 
+        <section id="ha-links-section" hidden>
+          <h2>Home Assistant link</h2>
+          <p>
+            A link is a token that lets one Home Assistant instance use this panel's API. Paste it into the
+            Zwave Alarm integration. It is shown once, so copy it now; revoke a link to cut that instance off.
+          </p>
+          <form id="ha-link-form">
+            <label for="ha-link-label">Label</label>
+            <input id="ha-link-label" name="label" type="text" value="Home Assistant" maxlength="100" required />
+            <button type="submit">Create link</button>
+          </form>
+          <div id="ha-link-token" hidden>
+            <p>New token (shown once):</p>
+            <p><code id="ha-link-token-value"></code> <button id="ha-link-copy" type="button">Copy</button></p>
+          </div>
+          <p id="ha-link-error" class="error" role="alert"></p>
+          <ul id="ha-link-list"></ul>
+        </section>
+
         <section id="zones-section">
           <h2>Zones &amp; Sensors</h2>
           <ul id="zone-list"></ul>
@@ -56,6 +91,6 @@
       </section>
     </main>
 
-    <script src="/app.js"></script>
+    <script src="app.js"></script>
   </body>
 </html>

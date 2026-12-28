@@ -1,9 +1,26 @@
 import type { RequestHandler } from 'express';
-import { rateLimit } from 'express-rate-limit';
+import type { IncomingMessage } from 'node:http';
+import { ipKeyGenerator, rateLimit } from 'express-rate-limit';
 import { ApiError } from '../api/app.js';
 import { createLogger } from '../config/logger.js';
+import { clientIp } from '../api/client-ip.js';
+import { resolveHaLink } from './token.js';
 
 const logger = createLogger('auth/rate-limit');
+
+/**
+ * What a rate limiter counts a request against. A request carrying the token of a Home Assistant link is counted
+ * against that link: Home Assistant Core connects from one shared address, so by address one failing automation
+ * would throttle every call it makes. Anything else (no token, an unknown one, a browser) is counted against its
+ * client address, so guessing tokens does not buy a fresh budget per guess.
+ */
+export function rateLimitKey(req: Pick<IncomingMessage, 'socket' | 'headers'>): string {
+  const link = resolveHaLink(req.headers.authorization);
+  if (link !== undefined) {
+    return `ha-link:${link.id}`;
+  }
+  return `ip:${ipKeyGenerator(clientIp(req))}`;
+}
 
 export interface LoginRateLimitOptions {
   /** Failed login attempts allowed per IP per window. Defaults to 5. */
@@ -28,8 +45,9 @@ const DEFAULT_WINDOW_MS = 60_000;
  * request is rejected with `429` in the contract's standard error format.
  * State is in-memory per process, which fits this single-instance service.
  *
- * Behind a reverse proxy, set Express's `trust proxy` so `req.ip` is the real
- * client rather than the proxy, otherwise every client shares one budget.
+ * The budget is per client address (`clientIp`, which understands the Home Assistant ingress proxy) or, for a
+ * Home Assistant link's bearer token, per link (`rateLimitKey`). Express's `trust proxy` stays off on purpose:
+ * it would let any caller choose its own address with `X-Forwarded-For`.
  */
 /**
  * Per-IP ceiling on account creation, `POST /api/v1/users`: 30 requests a minute, successful or not. It is
@@ -42,8 +60,9 @@ export function createWriteRateLimiter(options: { limit?: number; windowMs?: num
     limit: options.limit ?? 30,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
+    keyGenerator: rateLimitKey,
     handler: (req, _res, next) => {
-      logger.warn('write rate limit exceeded', { ip: req.ip });
+      logger.warn('write rate limit exceeded', { ip: clientIp(req) });
       next(new ApiError(429, 'too_many_requests', 'Too many requests. Try again in a minute.'));
     },
   });
@@ -56,9 +75,10 @@ export function createLoginRateLimiter(options: LoginRateLimitOptions = {}): Req
     skipSuccessfulRequests: true,
     standardHeaders: 'draft-7',
     legacyHeaders: false,
+    keyGenerator: rateLimitKey,
     handler: (req, _res, next) => {
       const action = options.action ?? 'login';
-      logger.warn(`${action} rate limit exceeded`, { ip: req.ip });
+      logger.warn(`${action} rate limit exceeded`, { ip: clientIp(req) });
       next(new ApiError(429, 'too_many_requests', `Too many ${action} attempts. Try again in a minute.`));
     },
   });

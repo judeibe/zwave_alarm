@@ -34,10 +34,31 @@ const el = {
   armHomeButton: document.getElementById('arm-home-button'),
   disarmForm: document.getElementById('disarm-form'),
   zoneList: document.getElementById('zone-list'),
+  setupForm: document.getElementById('setup-form'),
+  setupDetails: document.getElementById('setup-details'),
+  setupError: document.getElementById('setup-error'),
+  haLinksSection: document.getElementById('ha-links-section'),
+  haLinkForm: document.getElementById('ha-link-form'),
+  haLinkError: document.getElementById('ha-link-error'),
+  haLinkToken: document.getElementById('ha-link-token'),
+  haLinkTokenValue: document.getElementById('ha-link-token-value'),
+  haLinkCopy: document.getElementById('ha-link-copy'),
+  haLinkList: document.getElementById('ha-link-list'),
 };
 
+// Every URL below is relative to the page. Behind Home Assistant ingress the page is served under
+// /api/hassio_ingress/<token>/, so an absolute path such as /api/v1 would leave that prefix and miss the app.
+const API_BASE = 'api/v1';
+
+/** The push channel's URL: the API base resolved against the page, with the scheme switched to ws/wss. */
+function streamUrl() {
+  const url = new URL(`${API_BASE}/stream`, location.href);
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+  return url.toString();
+}
+
 async function api(path, options) {
-  const res = await fetch(`/api/v1${path}`, {
+  const res = await fetch(`${API_BASE}${path}`, {
     ...options,
     headers: { 'Content-Type': 'application/json', ...options?.headers },
   });
@@ -175,8 +196,7 @@ function applySensorPatch(sensorId, changes) {
 
 function connectSocket() {
   disconnectSocket();
-  const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  socket = new WebSocket(`${protocol}//${location.host}/api/v1/stream`);
+  socket = new WebSocket(streamUrl());
 
   socket.addEventListener('open', () => setConnectionState(true));
   socket.addEventListener('close', () => setConnectionState(false));
@@ -234,6 +254,63 @@ async function refreshZones() {
   renderZones();
 }
 
+/**
+ * The Home Assistant link card is for administrators. There is no "who am I" endpoint, so it asks for the list and
+ * shows itself only when the server allows it (a 403 for anyone else, a 401 before login).
+ */
+async function refreshHaLinks() {
+  try {
+    const links = await api('/ha-links');
+    el.haLinksSection.hidden = false;
+    el.haLinkList.replaceChildren(
+      ...links.map((link) => {
+        const row = element('li', 'sensor-row');
+        row.append(element('span', 'sensor-name', link.label));
+        const revoke = element('button', '', 'Revoke');
+        revoke.type = 'button';
+        revoke.addEventListener('click', async () => {
+          el.haLinkError.textContent = '';
+          try {
+            await api(`/ha-links/${encodeURIComponent(link.id)}`, { method: 'DELETE' });
+            await refreshHaLinks();
+          } catch (err) {
+            el.haLinkError.textContent = err.message;
+          }
+        });
+        row.append(' ', revoke);
+        return row;
+      }),
+    );
+  } catch {
+    el.haLinksSection.hidden = true;
+  }
+}
+
+el.haLinkForm.addEventListener('submit', async (submitEvent) => {
+  submitEvent.preventDefault();
+  el.haLinkError.textContent = '';
+  el.haLinkToken.hidden = true;
+  const label = new FormData(el.haLinkForm).get('label');
+  try {
+    const created = await api('/ha-links', { method: 'POST', body: JSON.stringify({ label }) });
+    el.haLinkTokenValue.textContent = created.token;
+    el.haLinkToken.hidden = false;
+    await refreshHaLinks();
+  } catch (err) {
+    el.haLinkError.textContent = err.message;
+  }
+});
+
+el.haLinkCopy.addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(el.haLinkTokenValue.textContent);
+    el.haLinkCopy.textContent = 'Copied';
+  } catch {
+    // Clipboard access can be blocked inside Home Assistant's frame; the token is selectable text.
+    el.haLinkError.textContent = 'Could not copy automatically. Select the token and copy it.';
+  }
+});
+
 el.loginForm.addEventListener('submit', async (submitEvent) => {
   submitEvent.preventDefault();
   el.loginError.textContent = '';
@@ -245,8 +322,32 @@ el.loginForm.addEventListener('submit', async (submitEvent) => {
     state.panel = await api('/panel');
     renderPanel();
     await refreshZones();
+    await refreshHaLinks();
   } catch (err) {
     el.loginError.textContent = err.message;
+  }
+});
+
+/**
+ * First run only: while no account exists the server accepts `POST /users` for an administrator without a login.
+ * Afterwards it answers 401, which is what this shows. The new administrator is then signed in with the same code.
+ */
+el.setupForm.addEventListener('submit', async (submitEvent) => {
+  submitEvent.preventDefault();
+  el.setupError.textContent = '';
+  const { name, code, confirmCode } = Object.fromEntries(new FormData(el.setupForm));
+  try {
+    await api('/users', { method: 'POST', body: JSON.stringify({ name, role: 'administrator', code, confirmCode }) });
+    const user = await api('/auth/login', { method: 'POST', body: JSON.stringify({ code }) });
+    el.setupForm.reset();
+    el.setupDetails.open = false;
+    showDashboard(user);
+    state.panel = await api('/panel');
+    renderPanel();
+    await refreshZones();
+    await refreshHaLinks();
+  } catch (err) {
+    el.setupError.textContent = err.message;
   }
 });
 
@@ -297,6 +398,7 @@ el.disarmForm.addEventListener('submit', async (submitEvent) => {
     el.currentUserName.textContent = '';
     el.currentUserRole.textContent = '';
     connectSocket();
+    await refreshHaLinks();
   } catch {
     showLogin();
   }

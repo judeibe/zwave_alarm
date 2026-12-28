@@ -23,6 +23,10 @@ export interface AppConfig {
   keypadRequireCodeToArm: boolean;
   /** Start a sensor's quick-exit window on its System/Heartbeat notification (the button press). */
   quickExitOnHeartbeat: boolean;
+  /** Port of the Home Assistant ingress listener (INGRESS_PORT). Set only when running as a Home Assistant app: it
+   *  opens a second listener that accepts the Supervisor alone and, from then on, serves the dashboard on that
+   *  listener only. Unset means no ingress listener and the dashboard stays on HTTP_PORT. */
+  ingressPort: number | undefined;
   /** Directory zwave-js keeps its network cache in (ZWAVE_CACHE_DIR). Unset leaves zwave-js's own default, `cache/`
    *  under the working directory, which a container loses whenever it is recreated. */
   zwaveCacheDir: string | undefined;
@@ -156,6 +160,15 @@ function loadConfig(): AppConfig {
     );
   }
 
+  const rawIngressPort = process.env.INGRESS_PORT;
+  const ingressPort =
+    rawIngressPort === undefined || rawIngressPort === '' ? undefined : parsePort('INGRESS_PORT', rawIngressPort);
+  if (ingressPort !== undefined && (ingressPort === httpPort || ingressPort === zwaveServerPort)) {
+    throw new ConfigError(
+      `INGRESS_PORT must differ from HTTP_PORT and ZWAVE_SERVER_PORT (all three need their own port, got ${ingressPort})`,
+    );
+  }
+
   // Optional: unlike REQUIRED_VARS, a fresh install has no siren device paired yet (it's assigned
   // post-setup), so this is read directly from process.env rather than going through readEnv()'s
   // required-var machinery.
@@ -186,6 +199,7 @@ function loadConfig(): AppConfig {
     quickExitOnHeartbeat: parseBoolean('QUICK_EXIT_ON_HEARTBEAT'),
     // Unset falls back to zwave-js's own ZWAVEJS_DISABLE_SOFT_RESET switch, since passing an explicit
     // `softReset: true` to the Driver would otherwise override it.
+    ingressPort,
     zwaveCacheDir: process.env.ZWAVE_CACHE_DIR === '' ? undefined : process.env.ZWAVE_CACHE_DIR,
     zwaveSoftReset: parseBoolean('ZWAVE_SOFT_RESET', !process.env.ZWAVEJS_DISABLE_SOFT_RESET),
   };

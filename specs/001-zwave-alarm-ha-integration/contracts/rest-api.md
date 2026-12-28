@@ -100,6 +100,10 @@ Returns `SecurityEvent` records, newest first (FR-011).
 
 ## Home Assistant Links
 
+### `GET /api/v1/ha-links` — administrator only
+
+Lists the issued links: `[{ "id", "label", "connectionStatus", "lastSeenAt", "createdAt" }]`. Never carries a token or its hash.
+
 ### `POST /api/v1/ha-links` — administrator only
 
 Issues a new long-lived API token for a Home Assistant instance to use during its custom-component config flow. Body: `{ "label": string }`. Response includes the plaintext token once; only its hash is stored.

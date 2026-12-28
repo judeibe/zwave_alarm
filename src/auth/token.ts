@@ -57,6 +57,12 @@ function extractBearerToken(header: string | undefined): string | undefined {
   return token === '' ? undefined : token;
 }
 
+/** The Home Assistant link an `Authorization` header's bearer token belongs to, or undefined (none, malformed, unknown). */
+export function resolveHaLink(authorization: string | undefined): HaLink | undefined {
+  const token = extractBearerToken(authorization);
+  return token === undefined ? undefined : lookupHaLinkByTokenHash(hashToken(token));
+}
+
 /**
  * Gates a route on a valid `Authorization: Bearer <token>` header for Home
  * Assistant links (FR-009's HA auth path, per research.md section 8).
