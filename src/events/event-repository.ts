@@ -208,23 +208,25 @@ export class EventRepository extends Repository {
    * Attempts from the same keypad within `KEYPAD_REJECTION_WINDOW_MS` of the window's first attempt update that
    * event's `attemptCount` instead of adding rows; the next attempt after the window opens a new event. The
    * lookup and write run in one immediate transaction, so concurrent attempts (even from another process on the
-   * same database) cannot each open a window or lose a count.
+   * same database) cannot each open a window or lose a count. For that, a clock passed as `now` is read inside the
+   * transaction. An event stamped later than this attempt (the system clock stepped back) is never reused.
    *
    * `'event_recorded'` is emitted only when a window opens: a later attempt changes an existing event, and
    * pushing the same id again would show up as a duplicate to clients that append.
    */
   recordKeypadCodeRejected(
     nodeId: number,
-    options: { deviceName?: string | null; now?: number } = {},
+    options: { deviceName?: string | null; now?: number | (() => number) } = {},
   ): { event: SecurityEvent; opened: boolean } {
-    const now = options.now ?? Date.now();
     const result = this.transaction((): { event: SecurityEvent; opened: boolean } => {
+      const now = typeof options.now === 'function' ? options.now() : (options.now ?? Date.now());
       const open = this.get<SecurityEventRow>(
         `SELECT * FROM security_events
-          WHERE type = 'keypad_code_rejected' AND keypad_node_id = ? AND occurred_at > ?
+          WHERE type = 'keypad_code_rejected' AND keypad_node_id = ? AND occurred_at > ? AND occurred_at <= ?
           ORDER BY occurred_at DESC, rowid DESC LIMIT 1`,
         nodeId,
         now - KEYPAD_REJECTION_WINDOW_MS,
+        now,
       );
       if (open) {
         const attempts = (open.attempt_count ?? 1) + 1;
