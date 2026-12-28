@@ -43,7 +43,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 22 # matches engines.node and the Dockerfile base image
+          node-version: 22 # the oldest version engines.node allows; the Dockerfile runs a newer one (node:26-slim)
           cache: npm
 
       # better-sqlite3 is a native addon; prebuilds usually exist, the toolchain is the fallback.
@@ -173,6 +173,11 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Becomes the io.hass.version label (the Supervisor reads it); the release job has already bumped package.json
+      # on the commit this job checked out.
+      - id: appversion
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
       - id: meta
         uses: docker/metadata-action@v6
         with:
@@ -195,6 +200,9 @@ jobs:
           push: ${{ github.event_name != 'pull_request' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            BUILD_VERSION=${{ steps.appversion.outputs.version }}
+            BUILD_ARCH=amd64
           cache-from: type=gha
           cache-to: type=gha,mode=max
           provenance: mode=max
@@ -207,3 +215,50 @@ jobs:
           subject-name: ${{ env.IMAGE_NAME }}
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
+
+  # The Supervisor offers an app update as soon as zwave_alarm/config.yaml on main names a new version, and then pulls
+  # the image tagged with that version. So the version moves only here, after the image is pushed and attested, never
+  # in the release commit. A separate job keeps `contents: write` away from the job that runs the build actions.
+  app-version:
+    name: Publish the app version
+    needs: [release, docker]
+    if: >-
+      ${{ !cancelled() && needs.docker.result == 'success' && github.event_name != 'pull_request'
+      && (needs.release.outputs.tag != '' || startsWith(github.ref, 'refs/tags/v')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: app-version
+      cancel-in-progress: false
+    permissions:
+      contents: write # push the version commit to main
+    env:
+      # A release made on main, or a tag pushed by hand (which the docker job has already checked against package.json).
+      TAG: ${{ needs.release.outputs.tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - name: Set the version in zwave_alarm/config.yaml
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3; do
+            node scripts/set-version.mjs "${TAG#v}" --app
+            if git diff --quiet -- zwave_alarm/config.yaml; then
+              echo "zwave_alarm/config.yaml already names ${TAG#v} or a newer version"
+              exit 0
+            fi
+            git add zwave_alarm/config.yaml
+            git commit -m "chore(app): publish ${TAG} [skip ci]"
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            echo "main moved while publishing (attempt ${attempt}); retrying"
+            git reset --hard -q
+            git fetch -q origin main
+            git reset --hard -q origin/main
+          done
+          echo "::error::could not push the app version to main"
+          exit 1
