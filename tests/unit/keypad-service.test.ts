@@ -52,6 +52,42 @@ describe('KeypadService', () => {
     expect(service.list()[0]).toMatchObject({ connectivityStatus: 'offline', batteryLevel: 55 });
   });
 
+  it('announces a keypad as online only when it appears online or returns from offline', () => {
+    const { service } = build();
+    const online = vi.fn();
+    const changed = vi.fn();
+    service.on('keypad_online', online);
+    service.on('keypad_changed', changed);
+
+    service.add(12, ringKeypadV2Adapter);
+    service.add(12, ringKeypadV2Adapter);
+    expect(online).toHaveBeenCalledTimes(1);
+    expect(online).toHaveBeenLastCalledWith(expect.objectContaining({ nodeId: 12, connectivityStatus: 'online' }));
+
+    service.updateStatus(12, { batteryLevel: 80 });
+    service.updateStatus(12, { connectivityStatus: 'online' });
+    expect(online).toHaveBeenCalledTimes(1);
+
+    service.updateStatus(12, { connectivityStatus: 'offline' });
+    expect(online).toHaveBeenCalledTimes(1);
+    service.updateStatus(12, { connectivityStatus: 'online' });
+    expect(online).toHaveBeenCalledTimes(2);
+    // The clients' stream still hears about every change, battery included.
+    expect(changed).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not announce a keypad added offline as online until it returns', () => {
+    const { service } = build();
+    const online = vi.fn();
+    service.on('keypad_online', online);
+
+    service.add(12, ringKeypadV2Adapter, { connectivityStatus: 'offline' });
+    expect(online).not.toHaveBeenCalled();
+
+    service.updateStatus(12, { connectivityStatus: 'online' });
+    expect(online).toHaveBeenCalledTimes(1);
+  });
+
   it('publishes decoded input to clients without the entered code, and with it to the controller', () => {
     const { service } = build();
     service.add(12, ringKeypadV2Adapter);

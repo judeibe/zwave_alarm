@@ -58,8 +58,10 @@ interface KeypadEntry {
  * callers never see a device-specific type.
  *
  * Emits `'keypad_changed'` (KeypadSummary) when a keypad appears or its connectivity/battery
- * changes, `'keypad_event'` (KeypadPublicEvent) for every decoded input, and `'keypad_input'`
- * (KeypadInputEvent, code included) for the controller.
+ * changes, `'keypad_online'` (KeypadSummary) only when a keypad appears online or returns from
+ * offline (never for a battery-only change, so listeners can re-sync state without announcing it
+ * on every battery report), `'keypad_event'` (KeypadPublicEvent) for every decoded input, and
+ * `'keypad_input'` (KeypadInputEvent, code included) for the controller.
  */
 export class KeypadService extends EventEmitter {
   private readonly keypads = new Map<number, KeypadEntry>();
@@ -82,6 +84,9 @@ export class KeypadService extends EventEmitter {
     this.keypads.set(nodeId, entry);
     const summary = this.summarize(nodeId, entry);
     this.emit('keypad_changed', summary);
+    if (entry.connectivityStatus === 'online') {
+      this.emit('keypad_online', summary);
+    }
     return summary;
   }
 
@@ -103,9 +108,14 @@ export class KeypadService extends EventEmitter {
     if (nextConnectivity === entry.connectivityStatus && nextBattery === entry.batteryLevel) {
       return;
     }
+    const returnedOnline = entry.connectivityStatus === 'offline' && nextConnectivity === 'online';
     entry.connectivityStatus = nextConnectivity;
     entry.batteryLevel = nextBattery;
-    this.emit('keypad_changed', this.summarize(nodeId, entry));
+    const summary = this.summarize(nodeId, entry);
+    this.emit('keypad_changed', summary);
+    if (returnedOnline) {
+      this.emit('keypad_online', summary);
+    }
   }
 
   /** Decodes a node notification with the keypad's adapter and publishes any input it contains. */

@@ -5,6 +5,7 @@ import { createDatabase } from '../../src/db/schema.js';
 import { AlarmPanelRepository } from '../../src/alarm/panel-repository.js';
 import { EventRepository, KEYPAD_REJECTION_WINDOW_MS } from '../../src/events/event-repository.js';
 import { ZoneRepository } from '../../src/db/repositories/zone-repository.js';
+import { ModeConfigRepository } from '../../src/db/repositories/mode-config-repository.js';
 import { PanelService } from '../../src/alarm/panel-service.js';
 import { UserRepository } from '../../src/auth/user-repository.js';
 import { LockoutPolicyRepository } from '../../src/auth/lockout-policy-repository.js';
@@ -39,6 +40,7 @@ function build(options: { requireCodeToArm?: boolean; exitDelayMs?: number } = {
   const zoneRepo = new ZoneRepository(db);
   const userRepo = new UserRepository(db);
   const panelService = new PanelService(new AlarmPanelRepository(db), eventRepo, {
+    modeConfig: new ModeConfigRepository(db),
     exitDelayMs: options.exitDelayMs ?? DELAY_MS,
     entryDelayMs: DELAY_MS,
   });
@@ -521,6 +523,102 @@ describe('KeypadController', () => {
       keypads.updateStatus(NODE, { connectivityStatus: 'online' });
 
       await vi.waitFor(() => expect(writes[0]?.writes).toEqual([indicatorWrite(10, 1, 99)]));
+      expect(writes).toHaveLength(1);
+    });
+  });
+
+  describe('not announcing the state when nothing about the panel changed', () => {
+    const ARMED_HOME = indicatorWrite(10, 1, 99);
+    const DISARMED = indicatorWrite(2, 1, 99);
+    const exitDelayWrites = (writes: Array<{ writes: unknown[] }>) =>
+      writes.flatMap((entry) => entry.writes as Array<{ property: number }>).filter((write) => write.property === 18);
+
+    it('stays silent for a battery-only update while the keypad is online', async () => {
+      const { keypads, writes } = build();
+
+      keypads.updateStatus(NODE, { batteryLevel: 50 });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(writes).toEqual([]);
+    });
+
+    it('stays silent for a battery update after the mode changed', async () => {
+      const { panelService, keypads, writes } = build();
+      await armPanel(panelService, 'armed_home');
+      await vi.waitFor(() => expect(writes.length).toBeGreaterThan(0));
+      writes.length = 0;
+
+      keypads.updateStatus(NODE, { batteryLevel: 40 });
+      keypads.updateStatus(NODE, { batteryLevel: 39 });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(writes).toEqual([]);
+    });
+
+    it('shows the state once when a keypad is added online, and not at all while it is offline', async () => {
+      const { keypads, writes } = build();
+
+      keypads.add(99, ringKeypadV2Adapter);
+      await vi.waitFor(() => expect(writes).toEqual([{ nodeId: 99, writes: [DISARMED] }]));
+
+      writes.length = 0;
+      keypads.add(98, ringKeypadV2Adapter, { connectivityStatus: 'offline' });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(writes).toEqual([]);
+
+      keypads.updateStatus(98, { connectivityStatus: 'online' });
+      await vi.waitFor(() => expect(writes).toEqual([{ nodeId: 98, writes: [DISARMED] }]));
+    });
+
+    it('does not repeat the mode when settings change but the mode does not', async () => {
+      const { panelService, writes } = build();
+      await armPanel(panelService, 'armed_home');
+      await vi.waitFor(() => expect(writes.length).toBeGreaterThan(0));
+      writes.length = 0;
+
+      panelService.updateModes({ armed_home: { chirpsEnabled: true } });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(writes).toEqual([]);
+    });
+
+    it('does not repeat the mode when a zone is disarmed and the mode stays the same', async () => {
+      const { panelService, zoneRepo, writes, wrote } = build();
+      await armPanel(panelService, 'armed_home');
+      await vi.waitFor(() => expect(wrote(ARMED_HOME)).toBe(true));
+      const zone = zoneRepo.create('Downstairs');
+      writes.length = 0;
+
+      await panelService.disarmZone(zone.id, { source: 'native', clearedBy: 'Sitter', zoneName: zone.name });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(panelService.getState().mode).toBe('armed_home');
+      expect(writes).toEqual([]);
+    });
+
+    it('still shows every real mode change, including arming the same mode again after a disarm', async () => {
+      const { panelService, writes, wrote } = build();
+
+      await armPanel(panelService, 'armed_home');
+      await vi.waitFor(() => expect(wrote(ARMED_HOME)).toBe(true));
+      await panelService.disarm({ source: 'native' });
+      await vi.waitFor(() => expect(wrote(DISARMED)).toBe(true));
+      writes.length = 0;
+      await armPanel(panelService, 'armed_home');
+
+      await vi.waitFor(() => expect(wrote(ARMED_HOME)).toBe(true));
+    });
+
+    it('still passes the exit-delay countdown through each time it starts', async () => {
+      const { panelService, writes } = build({ exitDelayMs: 60_000 });
+
+      await panelService.arm('armed_home', { source: 'native' });
+      await vi.waitFor(() => expect(exitDelayWrites(writes)).toHaveLength(1));
+      await panelService.disarm({ source: 'native' });
+      await panelService.arm('armed_home', { source: 'native' });
+
+      await vi.waitFor(() => expect(exitDelayWrites(writes)).toHaveLength(2));
+      panelService.stop();
     });
   });
 });

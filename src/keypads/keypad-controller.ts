@@ -51,6 +51,11 @@ export class KeypadController {
   /** Whether the keypads' own siren is currently on, so it is only switched when that changes. */
   private sirenOn = false;
   private pendingBypass: PendingBypass | null = null;
+  /**
+   * The mode the keypads were last told to show, or null when the last thing shown was a delay countdown or the
+   * alarm. A panel update that leaves the mode unchanged (settings, a zone disarm) is not announced again.
+   */
+  private lastShownMode: 'disarmed' | 'armed_home' | 'armed_away' | null = null;
 
   constructor(
     private readonly keypads: KeypadService,
@@ -89,11 +94,11 @@ export class KeypadController {
     this.panelService.on('sensor_tripped', (sensor: SensorBreachInput, panel: AlarmPanel) => {
       void this.chirp(sensor, panel);
     });
-    // A keypad that appears, or comes back online, shows the current panel state straight away.
-    this.keypads.on('keypad_changed', (keypad: KeypadSummary) => {
-      if (keypad.connectivityStatus === 'online') {
-        void this.keypads.indicate(keypad.nodeId, this.indicationFor(this.panelService.getState()));
-      }
+    // A keypad that appears online, or returns from offline, shows the current panel state straight away.
+    // Never on a battery-only change: the keypad announces the state audibly, so re-sending it on every
+    // battery report made it speak at random through the day.
+    this.keypads.on('keypad_online', (keypad: KeypadSummary) => {
+      void this.keypads.indicate(keypad.nodeId, this.indicationFor(this.panelService.getState()));
     });
   }
 
@@ -317,6 +322,15 @@ this.panelService.raiseEmergency(
 
   /** Shows an indication on every keypad, stopping their siren first if it was on and this isn't the alarm. */
   private async show(indication: KeypadIndication): Promise<void> {
+    if (indication.kind === 'mode') {
+      // The keypad already shows this mode and its siren is off: writing it again would only make it announce it.
+      if (!this.sirenOn && this.lastShownMode === indication.mode) {
+        return;
+      }
+      this.lastShownMode = indication.mode;
+    } else {
+      this.lastShownMode = null;
+    }
     if (indication.kind === 'alarm') {
       if (this.sirenOn) {
         return;
