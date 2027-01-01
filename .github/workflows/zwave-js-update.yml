@@ -1,9 +1,10 @@
 name: Update zwave-js
 
 # Follows releases of https://github.com/zwave-js/zwave-js and https://github.com/zwave-js/zwave-js-server: when a
-# newer release exists within the major version already in package.json, bump zwave-js and @zwave-js/core (they
-# ship in lockstep) and/or @zwave-js/server, refresh package-lock.json, verify lint, typecheck and tests, then open
-# one pull request for everything pending, merge it and release it.
+# newer release exists within the major version already in package.json, bump zwave-js and @zwave-js/core (the
+# exact version zwave-js depends on, which can trail zwave-js's own) and/or @zwave-js/server, refresh
+# package-lock.json, verify lint, typecheck and tests, then open one pull request for everything pending, merge it
+# and release it.
 # A new major version is left for a human (a warning is logged).
 #
 # Uses the built-in GITHUB_TOKEN, which needs Settings > Actions > General > "Allow GitHub Actions to create and
@@ -66,11 +67,24 @@ jobs:
             exit 0
           fi
 
-          # zwave-js and @zwave-js/core ship in lockstep. One pull request carries every pending bump.
+          # zwave-js pins @zwave-js/core to an exact version, and a zwave-js patch release can ship without a new core
+          # (zwave-js 15.34.3 needs core 15.34.2; core 15.34.3 does not exist). Take core's version from zwave-js.
+          # One pull request carries every pending bump.
           # (if, not [ ] &&: a false test as the last command of a step exits it under bash -e.)
-          what=""
+          core=""
           if [ -n "$zwave_js" ]; then
+            core=$(npm view "zwave-js@$zwave_js" dependencies.@zwave-js/core)
+            if [ -z "$core" ]; then
+              echo "::error::zwave-js $zwave_js does not depend on @zwave-js/core."
+              exit 1
+            fi
+          fi
+
+          what=""
+          if [ -n "$zwave_js" ] && [ "$core" = "$zwave_js" ]; then
             what="zwave-js and @zwave-js/core to $zwave_js"
+          elif [ -n "$zwave_js" ]; then
+            what="zwave-js to $zwave_js and @zwave-js/core to $core"
           fi
           if [ -n "$server" ]; then
             if [ -n "$what" ]; then
@@ -84,6 +98,7 @@ jobs:
           {
             echo "bump=true"
             echo "zwave_js=$zwave_js"
+            echo "core=$core"
             echo "server=$server"
             echo "branch=$branch"
             echo "title=$title"
@@ -109,6 +124,7 @@ jobs:
         if: steps.version.outputs.bump == 'true' && steps.open.outputs.exists == 'false'
         env:
           ZWAVE_JS: ${{ steps.version.outputs.zwave_js }}
+          CORE: ${{ steps.version.outputs.core }}
           SERVER: ${{ steps.version.outputs.server }}
           BRANCH: ${{ steps.version.outputs.branch }}
           TITLE: ${{ steps.version.outputs.title }}
@@ -119,12 +135,23 @@ jobs:
 
           packages=()
           if [ -n "$ZWAVE_JS" ]; then
-            packages+=("zwave-js@^$ZWAVE_JS" "@zwave-js/core@^$ZWAVE_JS")
+            packages+=("zwave-js@^$ZWAVE_JS" "@zwave-js/core@^$CORE")
           fi
           if [ -n "$SERVER" ]; then
             packages+=("@zwave-js/server@^$SERVER")
           fi
           npm install "${packages[@]}" --no-audit --no-fund
+          # npm exits 0 for a version that does not exist and installs nothing, so check what landed.
+          if [ -n "$ZWAVE_JS" ]; then
+            for spec in "zwave-js $ZWAVE_JS" "@zwave-js/core $CORE"; do
+              set -- $spec
+              installed=$(node -p "require('./node_modules/$1/package.json').version")
+              if [ "$installed" != "$2" ]; then
+                echo "::error::Expected $1 $2 to be installed, found ${installed:-nothing}."
+                exit 1
+              fi
+            done
+          fi
           npm run lint
           npx tsc --noEmit
           npm test
@@ -135,7 +162,7 @@ jobs:
 
           body=""
           if [ -n "$ZWAVE_JS" ]; then
-            body+=$(printf 'Bumps `zwave-js` and `@zwave-js/core` to %s (https://github.com/zwave-js/zwave-js/releases/tag/v%s).' "$ZWAVE_JS" "$ZWAVE_JS")
+            body+=$(printf 'Bumps `zwave-js` to %s (https://github.com/zwave-js/zwave-js/releases/tag/v%s) and `@zwave-js/core` to %s, the version it depends on.' "$ZWAVE_JS" "$ZWAVE_JS" "$CORE")
             body+=$'\n\n'
           fi
           if [ -n "$SERVER" ]; then
