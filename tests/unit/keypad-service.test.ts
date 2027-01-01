@@ -172,7 +172,31 @@ describe('KeypadService', () => {
 
     service.add(12, ringKeypadV2Adapter);
     writer.mockRejectedValueOnce(new Error('node asleep'));
-    await expect(service.indicate(12, { kind: 'alarm' })).resolves.toBeUndefined();
+    await expect(service.indicate(12, { kind: 'alarm' })).resolves.toBe(false);
+  });
+
+  it('reports whether an indication reached the keypad', async () => {
+    const { service, writer } = build();
+    service.add(12, ringKeypadV2Adapter);
+    service.add(13, acmePadAdapter);
+
+    // Delivered, and nothing to write for a keypad that cannot render it, both count as shown.
+    await expect(service.indicate(12, { kind: 'alarm' })).resolves.toBe(true);
+    await expect(service.indicate(13, { kind: 'alarm' })).resolves.toBe(true);
+    // Not delivered: the write failed, or there is no such keypad.
+    writer.mockRejectedValueOnce(new Error('node asleep'));
+    await expect(service.indicate(12, { kind: 'alarm' })).resolves.toBe(false);
+    await expect(service.indicate(99, { kind: 'alarm' })).resolves.toBe(false);
+  });
+
+  it('reports indicateAll as delivered only when every keypad write succeeded', async () => {
+    const { service, writer } = build();
+    service.add(12, ringKeypadV2Adapter);
+    service.add(14, ringKeypadV2Adapter);
+
+    await expect(service.indicateAll({ kind: 'mode', mode: 'armed_home' })).resolves.toBe(true);
+    writer.mockRejectedValueOnce(new Error('node asleep'));
+    await expect(service.indicateAll({ kind: 'mode', mode: 'armed_home' })).resolves.toBe(false);
   });
 
   describe('chime', () => {

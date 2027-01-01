@@ -47,7 +47,18 @@ function build(options: { requireCodeToArm?: boolean; exitDelayMs?: number } = {
   const lockoutService = new LockoutService(userRepo, new LockoutPolicyRepository(db), eventRepo, panelService);
 
   const writes: Array<{ nodeId: number; writes: unknown[] }> = [];
+  /** `failNext`: how many upcoming writes are rejected. `holdNext`: the next write waits on this promise instead. */
+  const control: { failNext: number; holdNext: Promise<void> | null } = { failNext: 0, holdNext: null };
   const keypads = new KeypadService((nodeId, w) => {
+    if (control.holdNext) {
+      const held = control.holdNext;
+      control.holdNext = null;
+      return held;
+    }
+    if (control.failNext > 0) {
+      control.failNext -= 1;
+      return Promise.reject(new Error('node asleep'));
+    }
     writes.push({ nodeId, writes: w });
     return Promise.resolve();
   });
@@ -61,7 +72,7 @@ function build(options: { requireCodeToArm?: boolean; exitDelayMs?: number } = {
   writes.length = 0; // drop the sync-on-add indication; tests look at what happens afterwards
 
   const wrote = (...expected: unknown[]) => writes.some((entry) => JSON.stringify(entry.writes) === JSON.stringify(expected));
-  return { panelService, keypads, userRepo, zoneRepo, eventRepo, writes, wrote, setting, schedules, clock, db };
+  return { panelService, keypads, userRepo, zoneRepo, eventRepo, writes, wrote, setting, schedules, clock, db, control };
 }
 
 /** `arm()` resolves once the exit delay has started, so wait for the armed mode to actually be committed. */
@@ -607,6 +618,47 @@ describe('KeypadController', () => {
       await armPanel(panelService, 'armed_home');
 
       await vi.waitFor(() => expect(wrote(ARMED_HOME)).toBe(true));
+    });
+
+    describe('after a write that did not reach the keypad', () => {
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+      it('tries the same mode again on the next update, then stays quiet once it got through', async () => {
+        const { panelService, writes, control, wrote } = build({ exitDelayMs: 0 });
+        control.failNext = 1;
+
+        await armPanel(panelService, 'armed_home');
+        await settle();
+        expect(writes).toEqual([]); // the only write was rejected
+
+        panelService.updateModes({ armed_home: { chirpsEnabled: true } });
+        await vi.waitFor(() => expect(wrote(ARMED_HOME)).toBe(true));
+
+        writes.length = 0;
+        panelService.updateModes({ armed_home: { chirpsEnabled: false } });
+        await settle();
+        expect(writes).toEqual([]);
+      });
+
+      it('does not let an older failed write clear a newer mode', async () => {
+        const { panelService, writes, control, wrote } = build({ exitDelayMs: 0 });
+        let failOlderWrite: (reason: Error) => void = () => undefined;
+        control.holdNext = new Promise<void>((_, reject) => {
+          failOlderWrite = reject;
+        });
+
+        await armPanel(panelService, 'armed_home'); // its write is held
+        await panelService.disarm({ source: 'native' });
+        await vi.waitFor(() => expect(wrote(DISARMED)).toBe(true));
+        failOlderWrite(new Error('node asleep')); // now the older armed_home write fails
+        await settle();
+        writes.length = 0;
+
+        panelService.updateModes({ disarmed: { chirpsEnabled: true } });
+        await settle();
+
+        expect(writes).toEqual([]); // the keypad already shows disarmed, so nothing to repeat
+      });
     });
 
     it('still passes the exit-delay countdown through each time it starts', async () => {

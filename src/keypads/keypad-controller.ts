@@ -340,7 +340,12 @@ this.panelService.raiseEmergency(
       this.sirenOn = false;
       await this.keypads.indicateAll({ kind: 'alarm_off' });
     }
-    await this.keypads.indicateAll(indication);
+    const delivered = await this.keypads.indicateAll(indication);
+    // A failed write leaves the keypad on whatever it showed before, so forget the mode and let the next update
+    // for it try again. Only if nothing newer has been shown meanwhile: an older failure must not clear that.
+    if (!delivered && indication.kind === 'mode' && this.lastShownMode === indication.mode) {
+      this.lastShownMode = null;
+    }
   }
 
   private async chirp(sensor: SensorBreachInput, panel: AlarmPanel): Promise<void> {
