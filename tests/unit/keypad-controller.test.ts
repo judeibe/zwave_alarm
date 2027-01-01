@@ -53,7 +53,9 @@ function build(options: { requireCodeToArm?: boolean; exitDelayMs?: number } = {
     if (control.holdNext) {
       const held = control.holdNext;
       control.holdNext = null;
-      return held;
+      return held.then(() => {
+        writes.push({ nodeId, writes: w });
+      });
     }
     if (control.failNext > 0) {
       control.failNext -= 1;
@@ -640,24 +642,81 @@ describe('KeypadController', () => {
         expect(writes).toEqual([]);
       });
 
-      it('does not let an older failed write clear a newer mode', async () => {
+      it('sends writes to the keypad in order, so a slow write cannot land after a newer one', async () => {
         const { panelService, writes, control, wrote } = build({ exitDelayMs: 0 });
-        let failOlderWrite: (reason: Error) => void = () => undefined;
-        control.holdNext = new Promise<void>((_, reject) => {
-          failOlderWrite = reject;
+        let release: () => void = () => undefined;
+        control.holdNext = new Promise<void>((resolve) => {
+          release = resolve;
         });
 
-        await armPanel(panelService, 'armed_home'); // its write is held
-        await panelService.disarm({ source: 'native' });
-        await vi.waitFor(() => expect(wrote(DISARMED)).toBe(true));
-        failOlderWrite(new Error('node asleep')); // now the older armed_home write fails
+        await armPanel(panelService, 'armed_home'); // its write is held in flight
+        await panelService.disarm({ source: 'native' }); // a newer state arrives meanwhile
         await settle();
-        writes.length = 0;
+        expect(writes).toEqual([]); // nothing overtook the held write
 
+        release();
+
+        await vi.waitFor(() => expect(writes.map((entry) => entry.writes)).toEqual([[ARMED_HOME], [DISARMED]]));
+        expect(wrote(DISARMED)).toBe(true);
+        writes.length = 0;
         panelService.updateModes({ disarmed: { chirpsEnabled: true } });
         await settle();
+        expect(writes).toEqual([]); // the last write matches what is remembered, so a repeat stays quiet
+      });
 
-        expect(writes).toEqual([]); // the keypad already shows disarmed, so nothing to repeat
+      it('sends the siren-off write before the new mode, and nothing stale after it', async () => {
+        const { panelService, writes, control } = build({ exitDelayMs: 0 });
+        const ALARM_ON = indicatorWrite(13, 1, 1);
+        const ALARM_OFF = indicatorWrite(13, 1, 0);
+        panelService.triggerAlarm({ details: 'test' });
+        await vi.waitFor(() => expect(writes.map((entry) => entry.writes)).toEqual([[ALARM_ON]]));
+        writes.length = 0;
+        let release: () => void = () => undefined;
+        control.holdNext = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+
+        await panelService.disarm({ source: 'native' }); // the siren-off write is now held
+        await armPanel(panelService, 'armed_home'); // a newer mode arrives while it is in flight
+        await settle();
+        release();
+
+        await vi.waitFor(() => expect(writes.at(-1)?.writes).toEqual([ARMED_HOME]));
+        const sent = writes.map((entry) => JSON.stringify(entry.writes));
+        expect(sent[0]).toBe(JSON.stringify([ALARM_OFF]));
+        expect(sent.lastIndexOf(JSON.stringify([ARMED_HOME]))).toBe(sent.length - 1);
+      });
+
+      it('resends to a keypad whose online resync failed, on the next update for the same mode', async () => {
+        const { panelService, keypads, writes, control, wrote } = build({ exitDelayMs: 0 });
+        await armPanel(panelService, 'armed_home');
+        await vi.waitFor(() => expect(wrote(ARMED_HOME)).toBe(true));
+        keypads.updateStatus(NODE, { connectivityStatus: 'offline' });
+        writes.length = 0;
+
+        control.failNext = 1;
+        keypads.updateStatus(NODE, { connectivityStatus: 'online' });
+        await settle();
+        expect(writes).toEqual([]); // the resync write was rejected
+
+        panelService.updateModes({ armed_home: { chirpsEnabled: true } });
+        await vi.waitFor(() => expect(wrote(ARMED_HOME)).toBe(true));
+      });
+
+      it('stays quiet for the same mode after an online resync that got through', async () => {
+        const { panelService, keypads, writes, wrote } = build({ exitDelayMs: 0 });
+        await armPanel(panelService, 'armed_home');
+        await vi.waitFor(() => expect(wrote(ARMED_HOME)).toBe(true));
+        keypads.updateStatus(NODE, { connectivityStatus: 'offline' });
+        writes.length = 0;
+
+        keypads.updateStatus(NODE, { connectivityStatus: 'online' });
+        await vi.waitFor(() => expect(writes.map((entry) => entry.writes)).toEqual([[ARMED_HOME]]));
+        writes.length = 0;
+        panelService.updateModes({ armed_home: { chirpsEnabled: true } });
+        await settle();
+
+        expect(writes).toEqual([]);
       });
     });
 

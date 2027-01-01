@@ -56,6 +56,15 @@ export class KeypadController {
    * alarm. A panel update that leaves the mode unchanged (settings, a zone disarm) is not announced again.
    */
   private lastShownMode: 'disarmed' | 'armed_home' | 'armed_away' | null = null;
+  /**
+   * Keypad writes go out one at a time, through `drain()`, so a slow write can never be overtaken by a newer one
+   * and then land on top of it. Requests made while a write is in flight do not queue up: every "show" request
+   * means "show the panel's current state", so they collapse into this one flag and only the latest state is sent.
+   */
+  private showRequested = false;
+  /** Keypads that came online and are waiting to be shown the current state. Each is kept, never merged away. */
+  private readonly resyncNodes = new Set<number>();
+  private draining: Promise<void> | null = null;
 
   constructor(
     private readonly keypads: KeypadService,
@@ -80,14 +89,14 @@ export class KeypadController {
         });
       });
     });
-    this.panelService.on('panel_changed', (panel: AlarmPanel) => {
-      void this.show(this.indicationFor(panel));
+    this.panelService.on('panel_changed', () => {
+      this.requestShow();
     });
     // The keypad siren follows the alarm events: silenced, timed out or ended means off, even while the panel
     // stays in alarm. A silent event (medical, duress, flood) never turns it on.
     this.options.alarmEvents?.on('alarm_event', () => {
       if (this.isSounding() !== this.sirenOn) {
-        void this.show(this.indicationFor(this.panelService.getState()));
+        this.requestShow();
       }
     });
     // A tripped sensor chirps on the keypads, if the current mode has chirps on and the sensor has a tone.
@@ -98,7 +107,7 @@ export class KeypadController {
     // Never on a battery-only change: the keypad announces the state audibly, so re-sending it on every
     // battery report made it speak at random through the day.
     this.keypads.on('keypad_online', (keypad: KeypadSummary) => {
-      void this.keypads.indicate(keypad.nodeId, this.indicationFor(this.panelService.getState()));
+      this.requestResync(keypad.nodeId);
     });
   }
 
@@ -342,8 +351,50 @@ this.panelService.raiseEmergency(
     }
     const delivered = await this.keypads.indicateAll(indication);
     // A failed write leaves the keypad on whatever it showed before, so forget the mode and let the next update
-    // for it try again. Only if nothing newer has been shown meanwhile: an older failure must not clear that.
-    if (!delivered && indication.kind === 'mode' && this.lastShownMode === indication.mode) {
+    // for it try again. Writes are serialized, so nothing else can have changed `lastShownMode` in the meantime.
+    if (!delivered && indication.kind === 'mode') {
+      this.lastShownMode = null;
+    }
+  }
+
+  /** Asks for the panel's current state to be shown on every keypad. Repeats made before it runs collapse into one. */
+  private requestShow(): void {
+    this.showRequested = true;
+    this.draining ??= this.drain();
+  }
+
+  /** Asks for the panel's current state to be shown on one keypad that just came online. */
+  private requestResync(nodeId: number): void {
+    this.resyncNodes.add(nodeId);
+    this.draining ??= this.drain();
+  }
+
+  /** Runs the requested writes one at a time. The indication is worked out when its turn comes, so it is never stale. */
+  private async drain(): Promise<void> {
+    try {
+      while (this.resyncNodes.size > 0 || this.showRequested) {
+        try {
+          const nodeId = this.resyncNodes.values().next().value;
+          if (nodeId !== undefined) {
+            this.resyncNodes.delete(nodeId);
+            await this.resync(nodeId);
+          } else {
+            this.showRequested = false;
+            await this.show(this.indicationFor(this.panelService.getState()));
+          }
+        } catch (err) {
+          logger.error('keypad indication failed', { error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+    } finally {
+      this.draining = null;
+    }
+  }
+
+  /** Shows the current state on a keypad that came online. If that write fails, the next same-mode update resends it. */
+  private async resync(nodeId: number): Promise<void> {
+    const delivered = await this.keypads.indicate(nodeId, this.indicationFor(this.panelService.getState()));
+    if (!delivered) {
       this.lastShownMode = null;
     }
   }
