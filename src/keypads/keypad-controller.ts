@@ -42,15 +42,37 @@ interface PendingBypass {
 }
 
 /**
+ * What one keypad is known to show, and whether it is owed a write. Each keypad has its own, so a slow or dead
+ * keypad never holds up the others and a resync to one keypad never changes what the rest are believed to show.
+ */
+interface KeypadDelivery {
+  /** The indication this keypad last took, or null when unknown (nothing sent yet, or the last write failed). */
+  shown: KeypadIndication | null;
+  /** The panel's current state is owed to this keypad. Repeats before it is written collapse into one. */
+  wanted: boolean;
+  /** The keypad (re)appeared online, so what it shows can't be trusted: write even if it looks up to date. */
+  forced: boolean;
+  /**
+   * The keypad's siren may be on, so it is owed an `alarm_off` whenever it is not being shown the alarm. Kept apart
+   * from `shown` on purpose: a failed write clears `shown` (so it is retried), but must never make the controller
+   * forget a siren that may be sounding. Set before an `alarm` write is attempted; cleared only once `alarm_off`
+   * is confirmed written. An online resync leaves it as it is, since a returning keypad may well still be sounding.
+   */
+  sirenMayBeOn: boolean;
+  /** The worker writing to this keypad, or null when idle. */
+  running: Promise<void> | null;
+}
+
+/**
  * The use case that joins keypads to the alarm panel, expressed only in generic keypad terms:
  * keypad input drives the panel, and panel state is shown back on every keypad. It has no idea
  * which device a keypad is, so supporting a new one never touches this file.
  */
 export class KeypadController {
   private readonly now: () => number;
-  /** Whether the keypads' own siren is currently on, so it is only switched when that changes. */
-  private sirenOn = false;
   private pendingBypass: PendingBypass | null = null;
+  /** Per-keypad delivery state, created the first time a keypad is written to. */
+  private readonly deliveries = new Map<number, KeypadDelivery>();
 
   constructor(
     private readonly keypads: KeypadService,
@@ -75,24 +97,25 @@ export class KeypadController {
         });
       });
     });
-    this.panelService.on('panel_changed', (panel: AlarmPanel) => {
-      void this.show(this.indicationFor(panel));
+    this.panelService.on('panel_changed', () => {
+      this.requestShow();
     });
     // The keypad siren follows the alarm events: silenced, timed out or ended means off, even while the panel
-    // stays in alarm. A silent event (medical, duress, flood) never turns it on.
+    // stays in alarm. A silent event (medical, duress, flood) never turns it on. Each keypad works out for itself
+    // whether that changes anything for it, so a repeat of what it already shows is not written.
     this.options.alarmEvents?.on('alarm_event', () => {
-      if (this.isSounding() !== this.sirenOn) {
-        void this.show(this.indicationFor(this.panelService.getState()));
-      }
+      this.requestShow();
     });
     // A tripped sensor chirps on the keypads, if the current mode has chirps on and the sensor has a tone.
     this.panelService.on('sensor_tripped', (sensor: SensorBreachInput, panel: AlarmPanel) => {
       void this.chirp(sensor, panel);
     });
-    // A keypad that appears, or comes back online, shows the current panel state straight away.
-    this.keypads.on('keypad_changed', (keypad: KeypadSummary) => {
-      if (keypad.connectivityStatus === 'online') {
-        void this.keypads.indicate(keypad.nodeId, this.indicationFor(this.panelService.getState()));
+    // A keypad that appears online, or returns from offline, shows the current panel state straight away.
+    // Never on a battery-only change: the keypad announces the state audibly, so re-sending it on every
+    // battery report made it speak at random through the day.
+    this.keypads.on('keypad_online', (keypad: KeypadSummary) => {
+      if (keypad.capabilities.includes('indicators')) {
+        this.request(keypad.nodeId, true);
       }
     });
   }
@@ -315,18 +338,85 @@ this.panelService.raiseEmergency(
       : this.panelService.getState().mode === 'alarm_triggered';
   }
 
-  /** Shows an indication on every keypad, stopping their siren first if it was on and this isn't the alarm. */
-  private async show(indication: KeypadIndication): Promise<void> {
-    if (indication.kind === 'alarm') {
-      if (this.sirenOn) {
-        return;
+  /** Asks for the panel's current state on every online keypad that has indicators. Offline ones are picked up when they return. */
+  private requestShow(): void {
+    for (const keypad of this.keypads.list()) {
+      if (keypad.capabilities.includes('indicators') && keypad.connectivityStatus === 'online') {
+        this.request(keypad.nodeId, false);
       }
-      this.sirenOn = true;
-    } else if (this.sirenOn) {
-      this.sirenOn = false;
-      await this.keypads.indicateAll({ kind: 'alarm_off' });
     }
-    await this.keypads.indicateAll(indication);
+  }
+
+  /** Marks one keypad as owed the current state and starts its worker if it is idle. `forced` skips the up-to-date check. */
+  private request(nodeId: number, forced: boolean): void {
+    let delivery = this.deliveries.get(nodeId);
+    if (!delivery) {
+      delivery = { shown: null, wanted: false, forced: false, sirenMayBeOn: false, running: null };
+      this.deliveries.set(nodeId, delivery);
+    }
+    delivery.wanted = true;
+    delivery.forced ||= forced;
+    delivery.running ??= this.deliver(nodeId, delivery);
+  }
+
+  /**
+   * Writes to one keypad until it has the panel's current state. Requests made while a write is in flight collapse
+   * into one more pass, and the indication is worked out at the start of each pass, so the keypad is never sent a
+   * state that a newer request has already replaced and its writes always go out in order.
+   */
+  private async deliver(nodeId: number, delivery: KeypadDelivery): Promise<void> {
+    await Promise.resolve(); // let `request()` store this promise before anything below can finish and clear it
+    try {
+      while (delivery.wanted) {
+        delivery.wanted = false;
+        try {
+          await this.deliverOnce(nodeId, delivery);
+        } catch (err) {
+          delivery.shown = null;
+          logger.error('keypad indication failed', { nodeId, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+    } finally {
+      delivery.running = null;
+    }
+  }
+
+  private async deliverOnce(nodeId: number, delivery: KeypadDelivery): Promise<void> {
+    const keypad = this.keypads.list().find((entry) => entry.nodeId === nodeId);
+    if (!keypad || keypad.connectivityStatus !== 'online') {
+      return; // it is written to once it comes back (keypad_online forces that)
+    }
+    let indication = this.indicationFor(this.panelService.getState());
+    if (delivery.sirenMayBeOn && indication.kind !== 'alarm') {
+      // Its siren may be on and this isn't the alarm: stop it first. If that write fails the flag stays set, so the
+      // next request tries again, and the current state is still shown in this pass either way.
+      if (await this.keypads.indicate(nodeId, { kind: 'alarm_off' })) {
+        delivery.sirenMayBeOn = false;
+        delivery.shown = null;
+      }
+      indication = this.indicationFor(this.panelService.getState()); // it may have moved while that write was in flight
+    }
+    if (!delivery.forced && this.alreadyShows(delivery.shown, indication)) {
+      return; // writing it again would only make the keypad announce it again
+    }
+    if (indication.kind === 'alarm') {
+      delivery.sirenMayBeOn = true; // before the write: a write that fails may still have reached the keypad
+    }
+    delivery.forced = false;
+    const delivered = await this.keypads.indicate(nodeId, indication);
+    // A failed write leaves the keypad on whatever it showed before, so forget it and let the next request try again.
+    delivery.shown = delivered ? indication : null;
+  }
+
+  /** Whether a keypad that last took `shown` is already showing `next`. Countdowns always go out: their seconds differ. */
+  private alreadyShows(shown: KeypadIndication | null, next: KeypadIndication): boolean {
+    if (!shown) {
+      return false;
+    }
+    if (next.kind === 'mode') {
+      return shown.kind === 'mode' && shown.mode === next.mode;
+    }
+    return next.kind === 'alarm' && shown.kind === 'alarm';
   }
 
   private async chirp(sensor: SensorBreachInput, panel: AlarmPanel): Promise<void> {

@@ -58,8 +58,10 @@ interface KeypadEntry {
  * callers never see a device-specific type.
  *
  * Emits `'keypad_changed'` (KeypadSummary) when a keypad appears or its connectivity/battery
- * changes, `'keypad_event'` (KeypadPublicEvent) for every decoded input, and `'keypad_input'`
- * (KeypadInputEvent, code included) for the controller.
+ * changes, `'keypad_online'` (KeypadSummary) only when a keypad appears online or returns from
+ * offline (never for a battery-only change, so listeners can re-sync state without announcing it
+ * on every battery report), `'keypad_event'` (KeypadPublicEvent) for every decoded input, and
+ * `'keypad_input'` (KeypadInputEvent, code included) for the controller.
  */
 export class KeypadService extends EventEmitter {
   private readonly keypads = new Map<number, KeypadEntry>();
@@ -82,6 +84,9 @@ export class KeypadService extends EventEmitter {
     this.keypads.set(nodeId, entry);
     const summary = this.summarize(nodeId, entry);
     this.emit('keypad_changed', summary);
+    if (entry.connectivityStatus === 'online') {
+      this.emit('keypad_online', summary);
+    }
     return summary;
   }
 
@@ -103,9 +108,14 @@ export class KeypadService extends EventEmitter {
     if (nextConnectivity === entry.connectivityStatus && nextBattery === entry.batteryLevel) {
       return;
     }
+    const returnedOnline = entry.connectivityStatus === 'offline' && nextConnectivity === 'online';
     entry.connectivityStatus = nextConnectivity;
     entry.batteryLevel = nextBattery;
-    this.emit('keypad_changed', this.summarize(nodeId, entry));
+    const summary = this.summarize(nodeId, entry);
+    this.emit('keypad_changed', summary);
+    if (returnedOnline) {
+      this.emit('keypad_online', summary);
+    }
   }
 
   /** Decodes a node notification with the keypad's adapter and publishes any input it contains. */
@@ -140,33 +150,40 @@ export class KeypadService extends EventEmitter {
     } satisfies KeypadPublicEvent);
   }
 
-  /** Renders an indication on one keypad. Failures are logged, never thrown: a keypad is cosmetic to the alarm. */
-  async indicate(nodeId: number, indication: KeypadIndication): Promise<void> {
+  /**
+   * Renders an indication on one keypad. Failures are logged, never thrown: a keypad is cosmetic to the alarm.
+   * Resolves true when the keypad has the indication (or the adapter has nothing to write for it), and false when
+   * the keypad is unknown or the write failed, so a caller that caches what a keypad shows can tell.
+   */
+  async indicate(nodeId: number, indication: KeypadIndication): Promise<boolean> {
     const entry = this.keypads.get(nodeId);
     if (!entry) {
-      return;
+      return false;
     }
     const writes = entry.adapter.encodeIndication(indication);
     if (writes.length === 0) {
-      return;
+      return true;
     }
     try {
       await this.writeValues(nodeId, writes);
+      return true;
     } catch (err) {
       logger.error('failed to update keypad', {
         nodeId,
         indication: indication.kind,
         error: err instanceof Error ? err.message : String(err),
       });
+      return false;
     }
   }
 
-  /** Renders an indication on every keypad that supports `indicators`. */
-  async indicateAll(indication: KeypadIndication): Promise<void> {
+  /** Renders an indication on every keypad that supports `indicators`. Resolves true only if every write succeeded. */
+  async indicateAll(indication: KeypadIndication): Promise<boolean> {
     const targets = [...this.keypads]
       .filter(([, entry]) => entry.adapter.capabilities.includes('indicators'))
       .map(([nodeId]) => nodeId);
-    await Promise.all(targets.map((nodeId) => this.indicate(nodeId, indication)));
+    const results = await Promise.all(targets.map((nodeId) => this.indicate(nodeId, indication)));
+    return results.every(Boolean);
   }
 
   /** Plays a chime on every keypad that can, skipping any that doesn't know `sound`. Failures are logged, not thrown. */

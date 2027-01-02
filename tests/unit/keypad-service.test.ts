@@ -52,6 +52,42 @@ describe('KeypadService', () => {
     expect(service.list()[0]).toMatchObject({ connectivityStatus: 'offline', batteryLevel: 55 });
   });
 
+  it('announces a keypad as online only when it appears online or returns from offline', () => {
+    const { service } = build();
+    const online = vi.fn();
+    const changed = vi.fn();
+    service.on('keypad_online', online);
+    service.on('keypad_changed', changed);
+
+    service.add(12, ringKeypadV2Adapter);
+    service.add(12, ringKeypadV2Adapter);
+    expect(online).toHaveBeenCalledTimes(1);
+    expect(online).toHaveBeenLastCalledWith(expect.objectContaining({ nodeId: 12, connectivityStatus: 'online' }));
+
+    service.updateStatus(12, { batteryLevel: 80 });
+    service.updateStatus(12, { connectivityStatus: 'online' });
+    expect(online).toHaveBeenCalledTimes(1);
+
+    service.updateStatus(12, { connectivityStatus: 'offline' });
+    expect(online).toHaveBeenCalledTimes(1);
+    service.updateStatus(12, { connectivityStatus: 'online' });
+    expect(online).toHaveBeenCalledTimes(2);
+    // The clients' stream still hears about every change, battery included.
+    expect(changed).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not announce a keypad added offline as online until it returns', () => {
+    const { service } = build();
+    const online = vi.fn();
+    service.on('keypad_online', online);
+
+    service.add(12, ringKeypadV2Adapter, { connectivityStatus: 'offline' });
+    expect(online).not.toHaveBeenCalled();
+
+    service.updateStatus(12, { connectivityStatus: 'online' });
+    expect(online).toHaveBeenCalledTimes(1);
+  });
+
   it('publishes decoded input to clients without the entered code, and with it to the controller', () => {
     const { service } = build();
     service.add(12, ringKeypadV2Adapter);
@@ -136,7 +172,31 @@ describe('KeypadService', () => {
 
     service.add(12, ringKeypadV2Adapter);
     writer.mockRejectedValueOnce(new Error('node asleep'));
-    await expect(service.indicate(12, { kind: 'alarm' })).resolves.toBeUndefined();
+    await expect(service.indicate(12, { kind: 'alarm' })).resolves.toBe(false);
+  });
+
+  it('reports whether an indication reached the keypad', async () => {
+    const { service, writer } = build();
+    service.add(12, ringKeypadV2Adapter);
+    service.add(13, acmePadAdapter);
+
+    // Delivered, and nothing to write for a keypad that cannot render it, both count as shown.
+    await expect(service.indicate(12, { kind: 'alarm' })).resolves.toBe(true);
+    await expect(service.indicate(13, { kind: 'alarm' })).resolves.toBe(true);
+    // Not delivered: the write failed, or there is no such keypad.
+    writer.mockRejectedValueOnce(new Error('node asleep'));
+    await expect(service.indicate(12, { kind: 'alarm' })).resolves.toBe(false);
+    await expect(service.indicate(99, { kind: 'alarm' })).resolves.toBe(false);
+  });
+
+  it('reports indicateAll as delivered only when every keypad write succeeded', async () => {
+    const { service, writer } = build();
+    service.add(12, ringKeypadV2Adapter);
+    service.add(14, ringKeypadV2Adapter);
+
+    await expect(service.indicateAll({ kind: 'mode', mode: 'armed_home' })).resolves.toBe(true);
+    writer.mockRejectedValueOnce(new Error('node asleep'));
+    await expect(service.indicateAll({ kind: 'mode', mode: 'armed_home' })).resolves.toBe(false);
   });
 
   describe('chime', () => {
