@@ -46,18 +46,30 @@ function build(options: { requireCodeToArm?: boolean; exitDelayMs?: number } = {
   });
   const lockoutService = new LockoutService(userRepo, new LockoutPolicyRepository(db), eventRepo, panelService);
 
+  /** Writes that reached a keypad, in the order they completed. */
   const writes: Array<{ nodeId: number; writes: unknown[] }> = [];
-  /** `failNext`: how many upcoming writes are rejected. `holdNext`: the next write waits on this promise instead. */
-  const control: { failNext: number; holdNext: Promise<void> | null } = { failNext: 0, holdNext: null };
+  /** Every write attempt, including ones still held or rejected, in the order they were started. */
+  const attempts: Array<{ nodeId: number; writes: unknown[] }> = [];
+  /**
+   * `failNext`: how many upcoming writes are rejected. `holdNext`: the next write waits on this promise instead.
+   * `onlyNode` limits both to one keypad (null: whichever keypad is written to next).
+   */
+  const control: { failNext: number; holdNext: Promise<void> | null; onlyNode: number | null } = {
+    failNext: 0,
+    holdNext: null,
+    onlyNode: null,
+  };
   const keypads = new KeypadService((nodeId, w) => {
-    if (control.holdNext) {
+    attempts.push({ nodeId, writes: w });
+    const targeted = control.onlyNode === null || control.onlyNode === nodeId;
+    if (targeted && control.holdNext) {
       const held = control.holdNext;
       control.holdNext = null;
       return held.then(() => {
         writes.push({ nodeId, writes: w });
       });
     }
-    if (control.failNext > 0) {
+    if (targeted && control.failNext > 0) {
       control.failNext -= 1;
       return Promise.reject(new Error('node asleep'));
     }
@@ -74,7 +86,7 @@ function build(options: { requireCodeToArm?: boolean; exitDelayMs?: number } = {
   writes.length = 0; // drop the sync-on-add indication; tests look at what happens afterwards
 
   const wrote = (...expected: unknown[]) => writes.some((entry) => JSON.stringify(entry.writes) === JSON.stringify(expected));
-  return { panelService, keypads, userRepo, zoneRepo, eventRepo, writes, wrote, setting, schedules, clock, db, control };
+  return { panelService, keypads, userRepo, zoneRepo, eventRepo, writes, attempts, wrote, setting, schedules, clock, db, control };
 }
 
 /** `arm()` resolves once the exit delay has started, so wait for the armed mode to actually be committed. */
@@ -717,6 +729,150 @@ describe('KeypadController', () => {
         await settle();
 
         expect(writes).toEqual([]);
+      });
+    });
+
+    describe('with more than one keypad', () => {
+      const OTHER = 99;
+      const ARMED_AWAY = indicatorWrite(11, 1, 99);
+      const ALARM_ON = indicatorWrite(13, 1, 1);
+      const ALARM_OFF = indicatorWrite(13, 1, 0);
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+      const forNode = (writes: Array<{ nodeId: number; writes: unknown[] }>, nodeId: number) =>
+        writes.filter((entry) => entry.nodeId === nodeId).map((entry) => entry.writes);
+      /** Adds the second keypad online and waits for it to be shown the current (disarmed) state, then clears the log. */
+      const addOther = async (keypads: KeypadService, writes: Array<{ nodeId: number; writes: unknown[] }>) => {
+        keypads.add(OTHER, ringKeypadV2Adapter);
+        await vi.waitFor(() => expect(forNode(writes, OTHER)).toEqual([[DISARMED]]));
+        writes.length = 0;
+      };
+      const held = () => {
+        let release: () => void = () => undefined;
+        const promise = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return { promise, release: () => release() };
+      };
+
+      it('does not let a slow keypad hold up the others', async () => {
+        const { panelService, keypads, writes, control } = build({ exitDelayMs: 0 });
+        await addOther(keypads, writes);
+        const slow = held();
+        control.onlyNode = NODE;
+        control.holdNext = slow.promise;
+
+        await armPanel(panelService, 'armed_home'); // NODE's write is held in flight
+        await vi.waitFor(() => expect(forNode(writes, OTHER)).toEqual([[ARMED_HOME]]));
+        await panelService.disarm({ source: 'native' }); // a newer state arrives meanwhile
+
+        // The healthy keypad gets it at once, while the slow one is still busy with the old write.
+        await vi.waitFor(() => expect(forNode(writes, OTHER)).toEqual([[ARMED_HOME], [DISARMED]]));
+        expect(forNode(writes, NODE)).toEqual([]);
+
+        slow.release();
+        await vi.waitFor(() => expect(forNode(writes, NODE)).toEqual([[ARMED_HOME], [DISARMED]]));
+      });
+
+      it('sends one keypad its held write and then only the newest state, never a stale one', async () => {
+        const { panelService, writes, control } = build({ exitDelayMs: 0 });
+        const slow = held();
+        control.holdNext = slow.promise;
+
+        await armPanel(panelService, 'armed_home'); // held
+        await panelService.disarm({ source: 'native' }); // superseded before it is ever written
+        await armPanel(panelService, 'armed_away');
+        await settle();
+        slow.release();
+
+        await vi.waitFor(() => expect(forNode(writes, NODE).at(-1)).toEqual([ARMED_AWAY]));
+        expect(forNode(writes, NODE)).toEqual([[ARMED_HOME], [ARMED_AWAY]]);
+      });
+
+      it('leaves an offline keypad alone until it comes back, then shows it the current state', async () => {
+        const { panelService, keypads, writes } = build({ exitDelayMs: 0 });
+        keypads.add(OTHER, ringKeypadV2Adapter, { connectivityStatus: 'offline' });
+
+        await armPanel(panelService, 'armed_home');
+        await vi.waitFor(() => expect(forNode(writes, NODE)).toEqual([[ARMED_HOME]]));
+        await settle();
+        expect(forNode(writes, OTHER)).toEqual([]);
+
+        keypads.updateStatus(OTHER, { connectivityStatus: 'online' });
+        await vi.waitFor(() => expect(forNode(writes, OTHER)).toEqual([[ARMED_HOME]]));
+      });
+
+      it('stops the siren on a keypad that was shown the alarm by a resync, without adding one for the others', async () => {
+        const { panelService, keypads, writes, attempts, control } = build({ exitDelayMs: 0 });
+        keypads.add(OTHER, ringKeypadV2Adapter, { connectivityStatus: 'offline' });
+        const first = held();
+        control.onlyNode = NODE;
+        control.holdNext = first.promise;
+        await armPanel(panelService, 'armed_home'); // NODE's write is held, and everything behind it with it
+        await vi.waitFor(() => expect(attempts.some((a) => a.nodeId === NODE)).toBe(true));
+        panelService.triggerAlarm({ details: 'test' });
+        keypads.updateStatus(OTHER, { connectivityStatus: 'online' });
+        const second = held();
+        control.onlyNode = OTHER; // the resync's write to the returning keypad is the slow one
+        control.holdNext = second.promise;
+        first.release();
+        await vi.waitFor(() =>
+          expect(attempts.some((a) => a.nodeId === OTHER && JSON.stringify(a.writes) === JSON.stringify([ALARM_ON]))).toBe(true),
+        );
+
+        await panelService.disarm({ source: 'native' }); // the alarm ends while that resync write is in flight
+        second.release();
+
+        await vi.waitFor(() => expect(forNode(writes, OTHER).at(-1)).toEqual([DISARMED]));
+        expect(forNode(writes, OTHER)).toEqual([[ALARM_ON], [ALARM_OFF], [DISARMED]]);
+        await vi.waitFor(() => expect(forNode(writes, NODE).at(-1)).toEqual([DISARMED]));
+        const nodeSirenOffs = forNode(writes, NODE).filter((w) => JSON.stringify(w) === JSON.stringify([ALARM_OFF]));
+        expect(nodeSirenOffs.length).toBeLessThanOrEqual(1);
+      });
+
+      it('still shows a pending alarm on the other keypads without stopping a siren that was never on', async () => {
+        const { panelService, keypads, writes, control } = build({ exitDelayMs: 0 });
+        await addOther(keypads, writes);
+        const slow = held();
+        control.onlyNode = NODE;
+        control.holdNext = slow.promise;
+        await armPanel(panelService, 'armed_home'); // NODE's write is held
+        await vi.waitFor(() => expect(forNode(writes, OTHER)).toEqual([[ARMED_HOME]]));
+
+        panelService.triggerAlarm({ details: 'test' });
+
+        await vi.waitFor(() => expect(forNode(writes, OTHER)).toEqual([[ARMED_HOME], [ALARM_ON]]));
+        slow.release();
+        await vi.waitFor(() => expect(forNode(writes, NODE).at(-1)).toEqual([ALARM_ON]));
+        expect(writes.some((entry) => JSON.stringify(entry.writes) === JSON.stringify([ALARM_OFF]))).toBe(false);
+      });
+
+      it('retries only the keypad whose write failed on the next update for the same mode', async () => {
+        const { panelService, keypads, writes, control } = build({ exitDelayMs: 0 });
+        await addOther(keypads, writes);
+        control.onlyNode = OTHER;
+        control.failNext = 1;
+
+        await armPanel(panelService, 'armed_home');
+        await vi.waitFor(() => expect(forNode(writes, NODE)).toEqual([[ARMED_HOME]]));
+        await settle();
+        expect(forNode(writes, OTHER)).toEqual([]); // its write was rejected
+        writes.length = 0;
+
+        panelService.updateModes({ armed_home: { chirpsEnabled: true } });
+        await vi.waitFor(() => expect(forNode(writes, OTHER)).toEqual([[ARMED_HOME]]));
+        await settle();
+        expect(forNode(writes, NODE)).toEqual([]); // it already shows the mode, so it is not written to again
+      });
+
+      it('shows a keypad that comes online during a countdown the mode once the countdown ends', async () => {
+        const { panelService, keypads, writes } = build();
+        await panelService.arm('armed_home', { source: 'native' }); // the 30 ms exit delay starts
+
+        keypads.add(OTHER, ringKeypadV2Adapter);
+
+        await vi.waitFor(() => expect(forNode(writes, OTHER).at(-1)).toEqual([ARMED_HOME]));
+        const first = forNode(writes, OTHER)[0] as Array<{ property: number }>;
+        expect(first[0]?.property).toBe(18); // it was shown the countdown first
       });
     });
 
