@@ -732,7 +732,7 @@ describe('KeypadController', () => {
       });
     });
 
-    describe('with more than one keypad', () => {
+    describe('per-keypad delivery', () => {
       const OTHER = 99;
       const ARMED_AWAY = indicatorWrite(11, 1, 99);
       const ALARM_ON = indicatorWrite(13, 1, 1);
@@ -862,6 +862,57 @@ describe('KeypadController', () => {
         await vi.waitFor(() => expect(forNode(writes, OTHER)).toEqual([[ARMED_HOME]]));
         await settle();
         expect(forNode(writes, NODE)).toEqual([]); // it already shows the mode, so it is not written to again
+      });
+
+      it('still shows the current state when alarm_off is rejected, then retries alarm_off on the next update', async () => {
+        const { panelService, writes, control } = build({ exitDelayMs: 0 });
+        panelService.triggerAlarm({ details: 'test' });
+        await vi.waitFor(() => expect(forNode(writes, NODE)).toEqual([[ALARM_ON]]));
+        control.failNext = 1; // the alarm_off write is rejected
+
+        await panelService.disarm({ source: 'native' });
+
+        // The current state is still shown in that pass.
+        await vi.waitFor(() => expect(forNode(writes, NODE)).toEqual([[ALARM_ON], [DISARMED]]));
+        // The siren may still be on, so the next update for the same mode retries alarm_off.
+        panelService.updateModes({ disarmed: { chirpsEnabled: true } });
+        await vi.waitFor(() => expect(forNode(writes, NODE)).toEqual([[ALARM_ON], [DISARMED], [ALARM_OFF], [DISARMED]]));
+        // It got through, so the flag is clear and a further same-mode update is quiet again.
+        writes.length = 0;
+        panelService.updateModes({ disarmed: { chirpsEnabled: false } });
+        await settle();
+        expect(writes).toEqual([]);
+      });
+
+      it('stops the siren after an alarm write that failed, since that write may still have reached the keypad', async () => {
+        const { panelService, writes, attempts, control } = build({ exitDelayMs: 0 });
+        control.failNext = 1; // the alarm write is rejected
+        panelService.triggerAlarm({ details: 'test' });
+        await vi.waitFor(() =>
+          expect(attempts.some((a) => JSON.stringify(a.writes) === JSON.stringify([ALARM_ON]))).toBe(true),
+        );
+        await settle();
+        expect(writes).toEqual([]);
+
+        await panelService.disarm({ source: 'native' });
+
+        await vi.waitFor(() => expect(forNode(writes, NODE)).toEqual([[ALARM_OFF], [DISARMED]]));
+      });
+
+      it('keeps an unconfirmed siren across an offline spell and stops it when the keypad returns', async () => {
+        const { panelService, keypads, writes, attempts, control } = build({ exitDelayMs: 0 });
+        control.failNext = 1; // the alarm write is rejected
+        panelService.triggerAlarm({ details: 'test' });
+        await vi.waitFor(() => expect(attempts.length).toBeGreaterThan(0));
+        await settle();
+        keypads.updateStatus(NODE, { connectivityStatus: 'offline' });
+        await panelService.disarm({ source: 'native' });
+        await settle();
+        expect(writes).toEqual([]); // nothing is written to an offline keypad
+
+        keypads.updateStatus(NODE, { connectivityStatus: 'online' });
+
+        await vi.waitFor(() => expect(forNode(writes, NODE)).toEqual([[ALARM_OFF], [DISARMED]]));
       });
 
       it('shows a keypad that comes online during a countdown the mode once the countdown ends', async () => {

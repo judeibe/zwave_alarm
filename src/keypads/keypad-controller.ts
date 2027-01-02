@@ -52,6 +52,13 @@ interface KeypadDelivery {
   wanted: boolean;
   /** The keypad (re)appeared online, so what it shows can't be trusted: write even if it looks up to date. */
   forced: boolean;
+  /**
+   * The keypad's siren may be on, so it is owed an `alarm_off` whenever it is not being shown the alarm. Kept apart
+   * from `shown` on purpose: a failed write clears `shown` (so it is retried), but must never make the controller
+   * forget a siren that may be sounding. Set before an `alarm` write is attempted; cleared only once `alarm_off`
+   * is confirmed written. An online resync leaves it as it is, since a returning keypad may well still be sounding.
+   */
+  sirenMayBeOn: boolean;
   /** The worker writing to this keypad, or null when idle. */
   running: Promise<void> | null;
 }
@@ -344,7 +351,7 @@ this.panelService.raiseEmergency(
   private request(nodeId: number, forced: boolean): void {
     let delivery = this.deliveries.get(nodeId);
     if (!delivery) {
-      delivery = { shown: null, wanted: false, forced: false, running: null };
+      delivery = { shown: null, wanted: false, forced: false, sirenMayBeOn: false, running: null };
       this.deliveries.set(nodeId, delivery);
     }
     delivery.wanted = true;
@@ -379,17 +386,21 @@ this.panelService.raiseEmergency(
     if (!keypad || keypad.connectivityStatus !== 'online') {
       return; // it is written to once it comes back (keypad_online forces that)
     }
-    const indication = this.indicationFor(this.panelService.getState());
+    let indication = this.indicationFor(this.panelService.getState());
+    if (delivery.sirenMayBeOn && indication.kind !== 'alarm') {
+      // Its siren may be on and this isn't the alarm: stop it first. If that write fails the flag stays set, so the
+      // next request tries again, and the current state is still shown in this pass either way.
+      if (await this.keypads.indicate(nodeId, { kind: 'alarm_off' })) {
+        delivery.sirenMayBeOn = false;
+        delivery.shown = null;
+      }
+      indication = this.indicationFor(this.panelService.getState()); // it may have moved while that write was in flight
+    }
     if (!delivery.forced && this.alreadyShows(delivery.shown, indication)) {
       return; // writing it again would only make the keypad announce it again
     }
-    if (delivery.shown?.kind === 'alarm' && indication.kind !== 'alarm') {
-      // Its siren is on and this isn't the alarm: stop it first, then work out what to show from the state as it is then.
-      if (await this.keypads.indicate(nodeId, { kind: 'alarm_off' })) {
-        delivery.shown = null;
-        delivery.wanted = true;
-      }
-      return;
+    if (indication.kind === 'alarm') {
+      delivery.sirenMayBeOn = true; // before the write: a write that fails may still have reached the keypad
     }
     delivery.forced = false;
     const delivered = await this.keypads.indicate(nodeId, indication);
